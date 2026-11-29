@@ -43,6 +43,11 @@ export type SheetMeta = {
   // Desktop: the file's modification time and size when it was read or last
   // saved, to notice changes made by other apps.
   fileStamp?: FileStamp;
+  // The rows as last read from or written to the file, so undo and redo can
+  // tell whether the sheet matches the file. Not set for a sheet never saved.
+  savedRows?: CellValue[][];
+  // A save setting (encoding, newline, ...) changed since the last save.
+  settingsChanged?: boolean;
 };
 
 export type FileStamp = {

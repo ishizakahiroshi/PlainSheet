@@ -321,8 +321,9 @@ export default function App() {
   }, [workspace, sheet.meta, sheet.rows]);
 
   const loadIntoWorkspace = useCallback(
-    (rows: CellValue[][], meta: Partial<SheetMeta>): boolean => {
+    (rows: CellValue[][], loadedMeta: Partial<SheetMeta>): boolean => {
       setLoadNonce((n) => n + 1);
+      const meta = { ...loadedMeta, savedRows: rows, settingsChanged: false };
       if (isBlankStarter()) {
         workspace.replaceActiveContent(rows, meta);
         sheet.loadData(rows, meta);
@@ -364,15 +365,17 @@ export default function App() {
       meta: Partial<SheetMeta>,
       options?: { keepDirty?: boolean },
     ) => {
+      // A download leaves the file as it was; a write puts these rows on disk.
+      const saved = options?.keepDirty ? meta : { ...meta, savedRows, settingsChanged: false };
       if (workspace.getActiveId() === docId) {
         // Edits made while the write was pending are not on disk yet.
         sheet.setMeta(
-          options?.keepDirty ? meta : { ...meta, dirty: !sameRows(rowsRef.current, savedRows) },
+          options?.keepDirty ? saved : { ...saved, dirty: !sameRows(rowsRef.current, savedRows) },
         );
         return;
       }
       workspace.updateDocumentMeta(docId, (doc) =>
-        options?.keepDirty ? meta : { ...meta, dirty: !sameRows(doc.rows, savedRows) },
+        options?.keepDirty ? saved : { ...saved, dirty: !sameRows(doc.rows, savedRows) },
       );
     },
     [sheet, workspace],
@@ -550,13 +553,21 @@ export default function App() {
   const recordBeforeChange = () => history.record(sheet.rows, selectionState.selection, snapshot());
   const replaceRowsFromHistory = (entry: HistoryEntry) => {
     pendingReplaceNavigation.current = null;
-    const dataChanged = JSON.stringify(entry.rows) !== JSON.stringify(sheet.rows);
-    const nextDirty =
-      !sheet.meta.dirty && dataChanged
-        ? true
-        : entry.dirty !== undefined
-          ? entry.dirty
-          : dataChanged || sheet.meta.dirty;
+    const { savedRows, settingsChanged } = sheet.meta;
+    let nextDirty: boolean;
+    if (savedRows) {
+      // Compare with what is on disk: the dirty flag recorded with the entry
+      // predates any later save.
+      nextDirty = !sameRows(entry.rows, savedRows) || Boolean(settingsChanged);
+    } else {
+      const dataChanged = JSON.stringify(entry.rows) !== JSON.stringify(sheet.rows);
+      nextDirty =
+        !sheet.meta.dirty && dataChanged
+          ? true
+          : entry.dirty !== undefined
+            ? entry.dirty
+            : dataChanged || sheet.meta.dirty;
+    }
     sheet.restoreState(
       entry.rows,
       { ...sheet.meta, dirty: nextDirty },
@@ -1745,12 +1756,18 @@ export default function App() {
         omitEmptyCells={sheet.meta.omitEmptyCells}
         theme={settings.theme}
         useHeaderRow={settings.useHeaderRow}
-        onEncodingChange={(encoding) => sheet.setMeta({ encoding, dirty: true })}
-        onNewlineChange={(newline) => sheet.setMeta({ newline, dirty: true })}
+        onEncodingChange={(encoding) =>
+          sheet.setMeta({ encoding, dirty: true, settingsChanged: true })
+        }
+        onNewlineChange={(newline) => sheet.setMeta({ newline, dirty: true, settingsChanged: true })}
         onZebraChange={(zebra) => updateSettings({ zebra })}
         onHeaderHighlightChange={(headerHighlight) => updateSettings({ headerHighlight })}
-        onCsvFormulaGuardChange={(value) => sheet.setMeta({ csvFormulaGuard: value, dirty: true })}
-        onOmitEmptyCellsChange={(value) => sheet.setMeta({ omitEmptyCells: value, dirty: true })}
+        onCsvFormulaGuardChange={(value) =>
+          sheet.setMeta({ csvFormulaGuard: value, dirty: true, settingsChanged: true })
+        }
+        onOmitEmptyCellsChange={(value) =>
+          sheet.setMeta({ omitEmptyCells: value, dirty: true, settingsChanged: true })
+        }
         onThemeChange={(theme) => updateSettings({ theme })}
         onUseHeaderRowChange={(useHeaderRow) => updateSettings({ useHeaderRow })}
         onReopenWithEncoding={
