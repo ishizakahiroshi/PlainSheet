@@ -269,9 +269,10 @@ jobs:
         (github.event_name == 'workflow_dispatch' && inputs.channel == 'npm')
       )
     runs-on: ubuntu-22.04
-    # The OIDC credential that npm accepts is only issued inside the
-    # `npm-publish` environment, which accepts only v* tags and main, so a run
-    # dispatched from any other branch stops before a single step runs.
+    # The `npm-publish` environment accepts only v* tags and main, so a run
+    # dispatched from any other branch stops before a single step runs. npm
+    # limits publishing to this environment only when each package's Trusted
+    # Publisher entry on npmjs.com also names `npm-publish`; keep that field set.
     environment: npm-publish
     permissions:
       contents: read
