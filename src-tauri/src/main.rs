@@ -208,9 +208,27 @@ async fn write_file(
 
 // Writes the new content to a temporary file next to the target and moves it
 // over the target, so a failure part way (a full disk, a lost network drive)
-// leaves the original file whole. Falls back to writing in place when the
-// folder does not allow creating files.
+// leaves the original file whole. A failed write or flush of the temporary
+// file returns the error without touching the original. Writing in place is
+// kept only for a folder that does not allow creating files, and for a
+// rename that fails after the whole content was written (the content then
+// fits on the volume, so the in-place write cannot run out of space).
 fn write_replacing(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_replacing_with(target, bytes, |file, bytes| {
+        file.write_all(bytes)?;
+        match file.sync_all() {
+            // A file system that cannot flush: the data is written.
+            Err(error) if error.kind() == ErrorKind::Unsupported => Ok(()),
+            result => result,
+        }
+    })
+}
+
+fn write_replacing_with(
+    target: &Path,
+    bytes: &[u8],
+    write_temp: impl FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let existing = fs::metadata(target).ok();
     if existing.as_ref().is_some_and(|metadata| metadata.permissions().readonly()) {
         return Err(ErrorKind::PermissionDenied.into());
@@ -218,17 +236,21 @@ fn write_replacing(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return fs::write(target, bytes);
     };
-    let Ok((temp, mut file)) = create_temp_file(dir, &name.to_string_lossy(), existing.as_ref()) else {
+    let (temp, mut file) = match create_temp_file(dir, &name.to_string_lossy(), existing.as_ref()) {
+        Ok(created) => created,
         // A folder that does not allow creating files: write in place.
-        return fs::write(target, bytes);
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return fs::write(target, bytes),
+        Err(error) => return Err(error),
     };
-    let written = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, target)
-    })();
-    if written.is_err() {
+    let written = write_temp(&mut file, bytes);
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if fs::rename(&temp, target).is_err() {
+        // Another program holds the file, or the file system cannot replace
+        // it: write in place.
         let _ = fs::remove_file(&temp);
         return fs::write(target, bytes);
     }
@@ -680,6 +702,38 @@ mod tests {
         // the stamp taken before the write no longer matches (the size differs;
         // file times can stay equal within the clock's resolution)
         assert_ne!(stamp_of(&fs::metadata(&file).unwrap()), stamp);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_temporary_write_leaves_the_original_untouched() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-full-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.csv");
+        fs::write(&file, "old\n").unwrap();
+
+        // A full disk while writing the temporary file
+        let result = write_replacing_with(&file, b"much newer content\n", |file, bytes| {
+            file.write_all(&bytes[..4])?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"old\n");
+        // A failed flush to disk
+        let result = write_replacing_with(&file, b"much newer content\n", |file, bytes| {
+            file.write_all(bytes)?;
+            Err(std::io::Error::other("sync failed"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"old\n");
+        // no temporary file is left behind
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A normal save afterwards still replaces the file
+        write_replacing(&file, b"newer\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         fs::remove_dir_all(&dir).unwrap();
     }
