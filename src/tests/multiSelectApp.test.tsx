@@ -10,8 +10,8 @@ import {
 import App from "../App";
 import { parseCsv, serializeCsv } from "../lib/csv";
 import { setLocale } from "../lib/i18n";
-import { findSearchHits } from "../lib/search";
-import type { SearchRequest } from "../lib/search.worker";
+import { findSearchHits, replaceInRows } from "../lib/search";
+import type { ReplaceRequest, SearchRequest } from "../lib/search.worker";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "../lib/settings";
 import type { CellValue } from "../types/sheet";
 
@@ -1106,6 +1106,97 @@ describe("replace the current search hit", () => {
       await finishSearch(2);
       expect(grid().gridSelection?.current?.cell).toEqual([2, 1]);
       expect(screen.getByDisplayValue("C2")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("replace all with a regular expression (U3-S1, U3-B5)", () => {
+  type Message = SearchRequest | ReplaceRequest;
+  class FakeWorker {
+    static all: FakeWorker[] = [];
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onerror: (() => void) | null = null;
+    messages: Message[] = [];
+    terminated = false;
+    constructor() {
+      FakeWorker.all.push(this);
+    }
+    postMessage(message: Message) {
+      this.messages.push(message);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  const isReplace = (message: Message): message is ReplaceRequest => "type" in message;
+  const answer = async (worker: FakeWorker, message: Message) => {
+    if (isReplace(message)) {
+      const { rows, query, options, replacement, hiddenRows, hiddenColumns } = message;
+      const result = replaceInRows(rows, query, options, replacement, hiddenRows, hiddenColumns);
+      await act(async () => worker.onmessage?.({ data: { result } } as MessageEvent));
+      return;
+    }
+    const { id, rows, query, options, allowedRows } = message;
+    const hits = findSearchHits(rows, query, options, allowedRows ? new Set(allowedRows) : null);
+    await act(async () => worker.onmessage?.({ data: { id, hits } } as MessageEvent));
+  };
+  const replacers = () =>
+    FakeWorker.all.filter((worker) => worker.messages.some((message) => isReplace(message)));
+  const openRegexSearch = async (query: string, replacement: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const controls = within(screen.getByRole("complementary", { name: "Search" }));
+    fireEvent.click(controls.getByRole("checkbox", { name: "Regex" }));
+    fireEvent.change(controls.getByRole("textbox", { name: "Find" }), { target: { value: query } });
+    fireEvent.change(controls.getByRole("textbox", { name: "Replace" }), {
+      target: { value: replacement },
+    });
+    await vi.waitFor(() => expect(FakeWorker.all.length).toBeGreaterThan(0));
+    const searcher = FakeWorker.all[0]!;
+    await vi.waitFor(() => expect(searcher.messages.length).toBeGreaterThan(0));
+    await answer(searcher, searcher.messages.at(-1)!);
+    return controls;
+  };
+
+  it("replaces in a worker and applies its result", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"], ["x2", "x3"]]);
+      const controls = await openRegexSearch("x\\d", "z");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(1));
+      // Nothing is replaced on the main thread while the worker runs.
+      expect(data(3, 2)).toEqual([["A", "B"], ["x1", "y"], ["x2", "x3"]]);
+      const replacer = replacers()[0]!;
+      await answer(replacer, replacer.messages[0]!);
+      expect(data(3, 2)).toEqual([["A", "B"], ["z", "y"], ["z", "z"]]);
+      expect(replacer.terminated).toBe(true);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops a worker result for rows that changed meanwhile", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"]]);
+      const controls = await openRegexSearch("x\\d", "first");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      fireEvent.change(controls.getByRole("textbox", { name: "Replace" }), {
+        target: { value: "second" },
+      });
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(2));
+      const [first, second] = replacers();
+      await answer(first!, first!.messages[0]!);
+      expect(cell(0, 1)).toBe("first");
+      await answer(second!, second!.messages[0]!);
+      expect(cell(0, 1)).toBe("first");
     } finally {
       cleanup();
       vi.unstubAllGlobals();

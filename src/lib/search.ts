@@ -39,6 +39,53 @@ export function findSearchHits(
   return hits;
 }
 
+// One replaced cell: row, column and its new text.
+export type ReplaceChange = [row: number, col: number, value: string];
+export type ReplaceResult = { changes: ReplaceChange[]; count: number };
+
+/**
+ * Replaces every match in the cells that are not hidden. Returns the changed
+ * cells and the number of matches, or null when the query is not usable.
+ */
+export function replaceInRows(
+  rows: readonly (readonly CellValue[])[],
+  query: string,
+  options: SearchOptions,
+  replacement: string,
+  hiddenRows: readonly number[],
+  hiddenColumns: readonly number[],
+): ReplaceResult | null {
+  const matcher = buildMatcher(query, options);
+  if (!matcher) {
+    return null;
+  }
+  const hiddenRowSet = new Set(hiddenRows);
+  const hiddenColSet = new Set(hiddenColumns);
+  const changes: ReplaceChange[] = [];
+  let count = 0;
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    if (hiddenRowSet.has(rowIndex)) {
+      continue;
+    }
+    const row = rows[rowIndex]!;
+    for (let colIndex = 0; colIndex < row.length; colIndex += 1) {
+      if (hiddenColSet.has(colIndex)) {
+        continue;
+      }
+      let matches = 0;
+      const value = row[colIndex]!.replace(matcher, () => {
+        matches += 1;
+        return replacement;
+      });
+      if (matches > 0) {
+        count += matches;
+        changes.push([rowIndex, colIndex, value]);
+      }
+    }
+  }
+  return { changes, count };
+}
+
 export function buildMatcher(query: string, options: SearchOptions): RegExp | null {
   if (query === "" || query.length > MAX_QUERY_LENGTH) {
     return null;

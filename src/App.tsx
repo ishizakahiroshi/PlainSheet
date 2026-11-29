@@ -12,8 +12,10 @@ import { FilterPopover, type FilterPopoverState } from "./components/FilterPopov
 import { FormulaBar } from "./components/FormulaBar";
 import { HelpModal } from "./components/HelpModal";
 import { SearchPanel, type SearchOptions } from "./components/SearchPanel";
-import { useSearchHits } from "./hooks/useSearchHits";
-import { buildMatcher, type SearchHit } from "./lib/search";
+import { SEARCH_TIMEOUT_MS, useSearchHits } from "./hooks/useSearchHits";
+import { replaceOffThread, type ReplaceOutcome } from "./lib/replaceOffThread";
+import { buildMatcher, replaceInRows, type ReplaceResult, type SearchHit } from "./lib/search";
+import type { ReplaceRequest } from "./lib/search.worker";
 import { GlideSheet } from "./components/GlideSheet";
 import { columnName } from "./lib/columns";
 import { SettingsModal } from "./components/SettingsModal";
@@ -56,6 +58,8 @@ import {
   type SelectionTarget,
 } from "./lib/selectionTarget";
 import type { CellValue, Range, Selection, SheetMeta } from "./types/sheet";
+
+type ReplaceAllRequest = Omit<ReplaceRequest, "type">;
 
 type PendingConfirm = {
   action: () => void;
@@ -1230,41 +1234,78 @@ export default function App() {
     sheet.replaceRows(next, true, false);
   };
 
+  const applyReplaceResult = (result: ReplaceResult) => {
+    if (result.count === 0) {
+      showToast(t("toastSearchDone", { count: 0 }));
+      return;
+    }
+    recordBeforeChange();
+    const next = cloneRows(sheet.rows);
+    for (const [row, col, value] of result.changes) {
+      next[row]![col] = value;
+    }
+    sheet.replaceRows(next, true, false);
+    showToast(t("toastSearchDone", { count: result.count }));
+  };
+  // Called with the latest render's state when a worker replace finishes.
+  const finishReplaceAll = useRef<
+    (startRevision: number, request: ReplaceAllRequest, outcome: ReplaceOutcome) => void
+  >(() => undefined);
+  finishReplaceAll.current = (startRevision, request, outcome) => {
+    if (outcome.kind === "timeout") {
+      showToast(t("toastSearchTooSlow"));
+      return;
+    }
+    // The result is for the rows the worker read; drop it if the sheet changed.
+    if (revision.current.value !== startRevision) {
+      return;
+    }
+    const result =
+      outcome.kind === "done"
+        ? outcome.result
+        : replaceInRows(
+            request.rows,
+            request.query,
+            request.options,
+            request.replacement,
+            request.hiddenRows,
+            request.hiddenColumns,
+          );
+    if (result) {
+      applyReplaceResult(result);
+    }
+  };
+
   const replaceAll = () => {
     if (filter.hasFilters) {
       showToast(t("filteredEdit"));
       return;
     }
-    // A pattern that was too slow to search would freeze the window here.
-    const matcher = search.timedOut || search.pending ? null : buildMatcher(query, searchOptions);
-    if (!matcher) {
+    if (search.timedOut || search.pending || !buildMatcher(query, searchOptions)) {
       if (search.timedOut) {
         showToast(t("toastSearchTooSlow"));
       }
       return;
     }
-    const hiddenRowSet = new Set(view.hiddenRows);
-    const hiddenColSet = new Set(view.hiddenColumns);
-    let count = 0;
-    const next = sheet.rows.map((row, rowIndex) =>
-      hiddenRowSet.has(rowIndex)
-        ? [...row]
-        : row.map((cell, colIndex) =>
-            hiddenColSet.has(colIndex)
-              ? cell
-              : cell.replace(matcher, () => {
-                  count += 1;
-                  return replacement;
-                }),
-          ),
-    );
-    if (count === 0) {
-      showToast(t("toastSearchDone", { count }));
+    const request: ReplaceAllRequest = {
+      rows: sheet.rows,
+      query,
+      options: searchOptions,
+      replacement,
+      hiddenRows: view.hiddenRows,
+      hiddenColumns: view.hiddenColumns,
+    };
+    if (!searchOptions.regex) {
+      // Plain text matching is linear; replace at once.
+      finishReplaceAll.current(revision.current.value, request, { kind: "unavailable" });
       return;
     }
-    recordBeforeChange();
-    sheet.replaceRows(next, true, false);
-    showToast(t("toastSearchDone", { count }));
+    // A regular expression runs in a worker with the search's time limit: a
+    // search that stopped at its hit limit did not try the pattern on every cell.
+    const startRevision = revision.current.value;
+    void replaceOffThread(request, SEARCH_TIMEOUT_MS).then((outcome) =>
+      finishReplaceAll.current(startRevision, request, outcome),
+    );
   };
 
   const handleJump = (ref: ReturnType<typeof parseCellRef>) => {
