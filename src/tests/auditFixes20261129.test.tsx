@@ -1,9 +1,11 @@
-// Regression tests for the 2026-11-29 audit: undo past a save (U3-B1).
+// Regression tests for the 2026-11-29 audit: undo past a save (U3-B1), the
+// formula bar after the selection moves while it has focus (U4-B1).
 import React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { GridCellKind, type DataEditorProps } from "@glideapps/glide-data-grid";
 import App from "../App";
+import { FormulaBar } from "../components/FormulaBar";
 import { setLocale } from "../lib/i18n";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "../lib/settings";
 
@@ -174,5 +176,42 @@ describe("undo past a save (U3-B1)", () => {
     await clickButton("Undo");
     await clickButton("Undo");
     expect(tabNames()).toEqual(["● a.csv", "b.csv"]);
+  });
+});
+
+describe("formula bar after the selection moves while it has focus (U4-B1)", () => {
+  const bar = (row: number, col: number, reference: string, value: string, onCommit: Mock) => (
+    <FormulaBar row={row} col={col} reference={reference} value={value} onCommit={onCommit} />
+  );
+
+  it("shows the new cell's value after the blur and does not write the old text there", () => {
+    const onCommit = vi.fn();
+    const { rerender } = render(bar(0, 0, "A1", "apple", onCommit));
+    const input = screen.getByRole("textbox", { name: "Cell content" }) as HTMLTextAreaElement;
+
+    fireEvent.focus(input);
+    // A click on another cell moves the selection before the textarea loses focus.
+    rerender(bar(1, 1, "B2", "banana", onCommit));
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenLastCalledWith(0, 0, "apple", false);
+    expect(input.value).toBe("banana");
+
+    // Focusing the bar again and leaving it keeps B2 as it was.
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenLastCalledWith(1, 1, "banana", false);
+  });
+
+  it("still writes text typed before the selection moved to the cell it was typed for", () => {
+    const onCommit = vi.fn();
+    const { rerender } = render(bar(0, 0, "A1", "apple", onCommit));
+    const input = screen.getByRole("textbox", { name: "Cell content" }) as HTMLTextAreaElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "apricot" } });
+    rerender(bar(1, 1, "B2", "banana", onCommit));
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenLastCalledWith(0, 0, "apricot", false);
+    expect(input.value).toBe("banana");
   });
 });

@@ -110,11 +110,19 @@ export function FormulaBar({
         onChange={(event) => setDraft(event.target.value)}
         onBlur={() => {
           focused.current = false;
+          // The selection moved while the bar had focus (a click on the grid
+          // does not blur it at once). The draft belongs to the cell it was
+          // focused on; show the selected cell's value again, so a later
+          // focus does not write the old text into the new cell.
+          const moved = row !== target.current.row || col !== target.current.col;
           if (skipBlurCommit.current) {
             skipBlurCommit.current = false;
-            return;
+          } else {
+            onCommit(target.current.row, target.current.col, draft, false);
           }
-          onCommit(target.current.row, target.current.col, draft, false);
+          if (moved) {
+            setDraft(value);
+          }
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
