@@ -15,87 +15,124 @@ import {
 } from "yaml";
 import type { CellValue, StructuredSource, StructuredValue, ValueKind } from "../types/sheet";
 
-// --- JSON numbers ---------------------------------------------------------
+// --- JSON source text -------------------------------------------------------
 
-// Number literals of a JSON text in document order, skipping strings.
-function scanJsonNumbers(text: string): string[] {
-  const numbers: string[] = [];
-  const pattern = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    if (match[0][0] !== '"') {
-      numbers.push(match[0]);
-    }
-  }
-  return numbers;
+// JSON.parse loses how a value was written (large integers, 1.50, 1e3, -0, the
+// key order of nested objects). This scanner reads the text JSON.parse already
+// accepted and returns, for each record of the top-level array, the source text
+// of every key's value. Values are found by key, not by position: engines move
+// index-like keys ("1", "2024") to the front, and a repeated key keeps its last
+// value, as JSON.parse does.
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+
+function isJsonSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
 }
 
-// Visits values in the order JSON.parse saw them. Object keys that look like
-// array indexes are reordered by the engine; the caller checks every match.
-function walkJson(value: unknown, visit: (value: number) => void): void {
-  if (typeof value === "number") {
-    visit(value);
-  } else if (Array.isArray(value)) {
-    for (const item of value) {
-      walkJson(item, visit);
-    }
-  } else if (value !== null && typeof value === "object") {
-    for (const item of Object.values(value)) {
-      walkJson(item, visit);
-    }
+function skipJsonSpace(text: string, index: number): number {
+  while (index < text.length && isJsonSpace(text.charCodeAt(index))) {
+    index += 1;
   }
+  return index;
 }
 
-/** Parses JSON and returns the source text of each number, keyed by its parsed value's position. */
-function parseJsonKeepingNumbers(text: string): { value: unknown; raw: Map<object, string[]> } {
-  const value: unknown = JSON.parse(text);
-  const raw = new Map<object, string[]>();
-  const tokens = scanJsonNumbers(text);
-  // Only needed when a number does not survive JSON.parse as written
-  // (large integers, 1.50, 1e3, -0).
-  if (!tokens.some((token) => String(Number(token)) !== token)) {
-    return { value, raw };
-  }
-  const values: number[] = [];
-  walkJson(value, (number) => values.push(number));
-  if (
-    values.length !== tokens.length ||
-    values.some((number, index) => number !== Number(tokens[index]))
-  ) {
-    return { value, raw };
-  }
-  // Hand each record its numbers in key order.
-  let cursor = 0;
-  const assign = (node: unknown) => {
-    if (Array.isArray(node)) {
-      node.forEach(assign);
-      return;
-    }
-    if (node !== null && typeof node === "object") {
-      const own: string[] = [];
-      for (const item of Object.values(node)) {
-        if (typeof item === "number") {
-          own.push(tokens[cursor]!);
-          cursor += 1;
-        } else {
-          // Nested numbers keep their parsed value.
-          walkJson(item, () => {
-            cursor += 1;
-          });
-          own.push("");
-        }
-      }
-      raw.set(node, own);
-      return;
-    }
-    if (typeof node === "number") {
+// `index` is at an opening quote; returns the index after the closing quote.
+function skipJsonString(text: string, index: number): number {
+  let cursor = index + 1;
+  while (cursor < text.length) {
+    const code = text.charCodeAt(cursor);
+    if (code === BACKSLASH) {
+      cursor += 2;
+    } else if (code === QUOTE) {
+      return cursor + 1;
+    } else {
       cursor += 1;
     }
-  };
-  if (Array.isArray(value)) {
-    value.forEach(assign);
   }
-  return { value, raw };
+  return cursor;
+}
+
+// `index` is at the first character of a value; returns the index after it.
+// Iterative, so deep nesting cannot overflow the stack.
+function skipJsonValue(text: string, index: number): number {
+  let depth = 0;
+  let cursor = index;
+  while (cursor < text.length) {
+    const char = text[cursor]!;
+    if (char === '"') {
+      cursor = skipJsonString(text, cursor);
+      if (depth === 0) return cursor;
+    } else if (char === "{" || char === "[") {
+      depth += 1;
+      cursor += 1;
+    } else if (char === "}" || char === "]") {
+      depth -= 1;
+      cursor += 1;
+      if (depth <= 0) return cursor;
+    } else if (depth === 0) {
+      // A number, true, false or null.
+      while (cursor < text.length && !/[\s,\]}]/.test(text[cursor]!)) {
+        cursor += 1;
+      }
+      return cursor;
+    } else {
+      cursor += 1;
+    }
+  }
+  return cursor;
+}
+
+/** The source text of each key's value, per item of the top-level array (null for non-objects). */
+function scanRecordSources(text: string): (Map<string, string> | null)[] {
+  const records: (Map<string, string> | null)[] = [];
+  let index = skipJsonSpace(text, 0);
+  if (text[index] !== "[") {
+    return records;
+  }
+  index = skipJsonSpace(text, index + 1);
+  while (index < text.length && text[index] !== "]") {
+    if (text[index] === "{") {
+      const values = new Map<string, string>();
+      index = skipJsonSpace(text, index + 1);
+      while (index < text.length && text[index] !== "}") {
+        const keyEnd = skipJsonString(text, index);
+        const key = JSON.parse(text.slice(index, keyEnd)) as string;
+        index = skipJsonSpace(text, skipJsonSpace(text, keyEnd) + 1); // past ':'
+        const valueEnd = skipJsonValue(text, index);
+        values.set(key, text.slice(index, valueEnd));
+        index = skipJsonSpace(text, valueEnd);
+        if (text[index] === ",") {
+          index = skipJsonSpace(text, index + 1);
+        }
+      }
+      records.push(values);
+      index += 1; // past '}'
+    } else {
+      index = skipJsonValue(text, index);
+      records.push(null);
+    }
+    index = skipJsonSpace(text, index);
+    if (text[index] === ",") {
+      index = skipJsonSpace(text, index + 1);
+    }
+  }
+  return records;
+}
+
+const JSON_STRING_OR_SPACE = /"(?:[^"\\]|\\.)*"|[ \t\n\r]+/g;
+
+// A nested value's text on one line, as written (numbers and escapes kept).
+function compactJson(source: string): string {
+  return source.replace(JSON_STRING_OR_SPACE, (match) => (match[0] === '"' ? match : ""));
+}
+
+// The same text for the cell: strings shown decoded, numbers as written.
+function displayJson(compact: string): string {
+  return compact.replace(JSON_STRING_OR_SPACE, (match) =>
+    match[0] === '"' ? JSON.stringify(JSON.parse(match)) : "",
+  );
 }
 
 // --- reading ----------------------------------------------------------------
@@ -165,24 +202,26 @@ function requireObjectList(value: unknown): Record<string, unknown>[] | null {
 }
 
 export function parseJsonTable(text: string): ParsedStructured {
-  const { value, raw } = parseJsonKeepingNumbers(text);
+  const value: unknown = JSON.parse(text);
   const list = requireObjectList(value);
   if (!list) {
     return { rows: [], source: undefined };
   }
-  const records = list.map((record) => {
-    const numbers = raw.get(record);
-    const entries = Object.entries(record).map(([key, item], index): [string, StructuredValue] => {
+  const sources = scanRecordSources(text);
+  const records = list.map((record, recordIndex) => {
+    const written = sources[recordIndex];
+    const entries = Object.entries(record).map(([key, item]): [string, StructuredValue] => {
       const kind = kindOf(item);
-      const source = kind === "number" ? numbers?.[index] || String(item) : undefined;
-      return [
-        key,
-        {
-          kind,
-          cell: source ?? cellOf(item),
-          json: source ?? JSON.stringify(item),
-        },
-      ];
+      const source = written?.get(key);
+      if (kind === "number") {
+        const number = source !== undefined && Number(source) === item ? source : String(item);
+        return [key, { kind, cell: number, json: number }];
+      }
+      if (kind === "object" && source !== undefined && /^[[{]/.test(source)) {
+        const compact = compactJson(source);
+        return [key, { kind, cell: displayJson(compact), json: compact }];
+      }
+      return [key, { kind, cell: cellOf(item), json: JSON.stringify(item) }];
     });
     return Object.fromEntries(entries);
   });
