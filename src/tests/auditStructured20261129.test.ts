@@ -49,6 +49,62 @@ describe("JSON number text tied to its key (U2-S2, U2-B3)", () => {
   });
 });
 
+describe("moved rows keep their own record (U2-B4)", () => {
+  const json =
+    '[{"name":"b","age":30,"code":"42","note":null},{"name":"a","code":7,"note":"x"}]';
+
+  it("writes JSON rows that were sorted with their own types and keys", () => {
+    const { rows, write } = roundTrip(json, "json");
+    const sorted = [rows[0]!, rows[2]!, rows[1]!];
+    expect(JSON.parse(write(sorted))).toEqual([
+      { name: "a", code: 7, note: "x" },
+      { name: "b", age: 30, code: "42", note: null },
+    ]);
+  });
+
+  it("writes JSON rows around an inserted and a deleted row with their own records", () => {
+    const { rows, write } = roundTrip(json, "json");
+    const inserted = [rows[0]!, ["c", "", "", ""], rows[1]!, rows[2]!];
+    const out = JSON.parse(write(inserted));
+    expect(out[1]).toEqual({ name: "b", age: 30, code: "42", note: null });
+    expect(out[2]).toEqual({ name: "a", code: 7, note: "x" });
+    expect(JSON.parse(write([rows[0]!, rows[2]!]))).toEqual([{ name: "a", code: 7, note: "x" }]);
+  });
+
+  it("keeps an edited row on its own record while an identical row stays put", () => {
+    // Both records show as ["x", ""]; the second one is the one that has "n".
+    const { rows, write } = roundTrip('[{"v":"x"},{"v":"x","n":null}]', "json");
+    const edited = [rows[0]!, ["z", ""], rows[2]!];
+    expect(JSON.parse(write(edited))).toEqual([{ v: "z" }, { v: "x", n: null }]);
+  });
+
+  it("moves YAML comments and quoting with their row", () => {
+    const yaml = '- name: b # second\n  code: "42"\n- name: a\n  code: 7\n';
+    const { rows, write } = roundTrip(yaml, "yaml");
+    const out = write([rows[0]!, rows[2]!, rows[1]!]);
+    expect(out).toBe('- name: a\n  code: 7\n- name: b # second\n  code: "42"\n');
+  });
+});
+
+describe("keys with spaces or no name (U2-B2)", () => {
+  it("writes JSON keys exactly as the file had them", () => {
+    const json = '[{"name":"a"," price":10,"ok ":true,"":1}]';
+    const { write } = roundTrip(json, "json");
+    expect(JSON.parse(write())).toEqual(JSON.parse(json));
+  });
+
+  it("writes YAML keys exactly as the file had them", () => {
+    const yaml = '- name: a\n  " price": 10\n  "ok ": true\n';
+    expect(roundTrip(yaml, "yaml").write()).toBe(yaml);
+  });
+
+  it("still trims a header the user typed for a new column", () => {
+    const { rows, write } = roundTrip('[{"a":1}]', "json");
+    const widened = [[...rows[0]!, " b "], [...rows[1]!, "x"]];
+    expect(JSON.parse(write(widened))).toEqual([{ a: 1, b: "x" }]);
+  });
+});
+
 describe("JSON nested values keep their text (U2-B5)", () => {
   it("writes a large integer inside a nested object back unchanged", () => {
     const { rows, write } = roundTrip(

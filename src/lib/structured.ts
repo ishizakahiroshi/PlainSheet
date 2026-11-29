@@ -319,6 +319,57 @@ function typedJson(typed: Typed): string {
 }
 
 /**
+ * Which record of the file each data row came from. Sorting, inserting and
+ * deleting rows move rows away from their record's position, so a row is
+ * matched to a record that shows exactly the same cells, preferring the one at
+ * its own position. A row that matches nothing (it was edited or added) takes
+ * the record at its position if no other row took it, or none.
+ */
+function matchRecords(
+  dataRows: readonly (readonly CellValue[])[],
+  headers: readonly string[],
+  records: readonly Record<string, StructuredValue>[],
+): (number | undefined)[] {
+  const recordKey = (record: Record<string, StructuredValue>) =>
+    JSON.stringify(headers.map((header) => (Object.hasOwn(record, header) ? record[header]!.cell : "")));
+  const rowKey = (row: readonly CellValue[]) =>
+    JSON.stringify(headers.map((_header, index) => row[index] ?? ""));
+  const recordKeys = records.map(recordKey);
+  const rowKeys = dataRows.map(rowKey);
+  const taken = new Array<boolean>(records.length).fill(false);
+  const matched = new Array<number | undefined>(dataRows.length).fill(undefined);
+  rowKeys.forEach((key, index) => {
+    if (index < records.length && recordKeys[index] === key) {
+      matched[index] = index;
+      taken[index] = true;
+    }
+  });
+  const byKey = new Map<string, number[]>();
+  recordKeys.forEach((key, index) => {
+    if (!taken[index]) {
+      const list = byKey.get(key);
+      if (list) list.push(index);
+      else byKey.set(key, [index]);
+    }
+  });
+  rowKeys.forEach((key, index) => {
+    if (matched[index] !== undefined) return;
+    const recordIndex = byKey.get(key)?.shift();
+    if (recordIndex !== undefined) {
+      matched[index] = recordIndex;
+      taken[recordIndex] = true;
+    }
+  });
+  matched.forEach((recordIndex, index) => {
+    if (recordIndex === undefined && index < records.length && !taken[index]) {
+      matched[index] = index;
+      taken[index] = true;
+    }
+  });
+  return matched;
+}
+
+/**
  * Writes rows as a JSON array of objects. Cells unchanged since the file was
  * read keep their original JSON text; keys the record did not have stay absent
  * while their cell is empty.
@@ -335,8 +386,10 @@ export function serializeJsonTable(
     return JSON.stringify([Object.fromEntries(headers.map((header) => [header, ""]))], null, 2);
   }
   const indentNested = (json: string) => json.replace(/\n/g, "\n    ");
+  const matched = source ? matchRecords(dataRows, headers, source.records) : [];
   const objects = dataRows.map((row, dataIndex) => {
-    const original = source?.records[dataIndex];
+    const recordIndex = matched[dataIndex];
+    const original = recordIndex === undefined ? undefined : source?.records[recordIndex];
     const lines: string[] = [];
     headers.forEach((header, index) => {
       const cell = row[index] ?? "";
@@ -414,10 +467,14 @@ export function serializeYamlTable(
     return null;
   }
   // Rows the sheet added are new maps, so the list holds parsed and new nodes.
+  // A moved row takes its own map, comments included.
   const items = seq.items as unknown[];
+  const originalItems = [...items];
+  const matched = matchRecords(dataRows, headers, source.records);
   dataRows.forEach((row, dataIndex) => {
-    const original = source.records[dataIndex];
-    const existing = items[dataIndex];
+    const recordIndex = matched[dataIndex];
+    const original = recordIndex === undefined ? undefined : source.records[recordIndex];
+    const existing = recordIndex === undefined ? undefined : originalItems[recordIndex];
     const yamlMap: YAMLMap = isMap(existing) ? existing : new YAMLMap();
     items[dataIndex] = yamlMap;
     headers.forEach((header, index) => {
