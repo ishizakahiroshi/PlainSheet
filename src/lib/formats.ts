@@ -295,14 +295,30 @@ function serializeMarkdownTable(
 const BR_MARKER = /^<br\s*\/?>/i;
 
 function splitMarkdownRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  let trimmed = line.trim().replace(/^\|/, "");
+  // Drop the closing pipe, unless an odd run of backslashes escapes it.
+  if (trimmed.endsWith("|")) {
+    let backslashes = 0;
+    while (trimmed[trimmed.length - 2 - backslashes] === "\\") {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) {
+      trimmed = trimmed.slice(0, -1);
+    }
+  }
   const cells: string[] = [];
   let cell = "";
   let escaped = false;
   for (let index = 0; index < trimmed.length; index += 1) {
     const char = trimmed[index];
     if (escaped) {
-      cell += char;
+      // escapeMarkdownCell writes only \\, \| and \<br>. Any other backslash
+      // belongs to the cell (D:\data, \d+, \*) and is kept.
+      if (char === "\\" || char === "|" || (char === "<" && BR_MARKER.test(trimmed.slice(index)))) {
+        cell += char;
+      } else {
+        cell += "\\" + char;
+      }
       escaped = false;
     } else if (char === "\\") {
       escaped = true;
@@ -323,6 +339,9 @@ function splitMarkdownRow(line: string): string[] {
     } else {
       cell += char;
     }
+  }
+  if (escaped) {
+    cell += "\\";
   }
   cells.push(stripSerializerPadding(cell));
   return cells;
