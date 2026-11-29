@@ -269,6 +269,10 @@ jobs:
         (github.event_name == 'workflow_dispatch' && inputs.channel == 'npm')
       )
     runs-on: ubuntu-22.04
+    # The OIDC credential that npm accepts is only issued inside the
+    # `npm-publish` environment, which accepts only v* tags and main, so a run
+    # dispatched from any other branch stops before a single step runs.
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
@@ -286,8 +290,11 @@ jobs:
             exit 1
           fi
 
+      # The launcher, package manifests, and publish scripts come from the
+      # release tag, not from the branch a re-publish was dispatched on.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       # Trusted Publishing needs npm 11.5.1 or later; Node 24 carries it. The
