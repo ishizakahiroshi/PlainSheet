@@ -1065,6 +1065,30 @@ describe("replace the current search hit", () => {
     expect(data(3, 3)).toEqual(original);
   });
 
+  it("moves past its own text when the replacement contains the search word", async () => {
+    await start([
+      ["A1", "B1", "C1"],
+      ["A2", "B2", "foo foo"],
+      ["A3", "B3", "foo"],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const searchControls = within(screen.getByRole("complementary", { name: "Search" }));
+    fireEvent.change(searchControls.getByRole("textbox", { name: "Find" }), { target: { value: "foo" } });
+    fireEvent.change(searchControls.getByRole("textbox", { name: "Replace" }), {
+      target: { value: "foobar" },
+    });
+    const replace = searchControls.getByRole("button", { name: "Replace" });
+    fireEvent.click(replace);
+    expect(cell(2, 1)).toBe("foobar foo");
+    expect(grid().gridSelection?.current?.cell).toEqual([2, 1]);
+    fireEvent.click(replace);
+    expect(cell(2, 1)).toBe("foobar foobar");
+    expect(grid().gridSelection?.current?.cell).toEqual([2, 2]);
+    fireEvent.click(replace);
+    expect(cell(2, 2)).toBe("foobar");
+    expect(cell(2, 1)).toBe("foobar foobar");
+  });
+
   it("waits for fresh regex hits rather than replacing against an old worker result", async () => {
     const requests: SearchRequest[] = [];
     const workers: SearchWorker[] = [];

@@ -152,6 +152,8 @@ export function useFile({
     async (paths: string[], options: LoadPathOptions = {}) => {
       const generation = ++loadGenerationRef.current;
       let message: string | null = null;
+      // Read every path even when another load starts meanwhile: the list was
+      // handed out once (dialog, drop, second launch) and is not sent again.
       for (const path of paths) {
         try {
           const loaded = await readPath(path, options);
@@ -159,9 +161,10 @@ export function useFile({
         } catch (error) {
           message = loadErrorMessage(error);
         }
-        if (generation !== loadGenerationRef.current) {
-          return;
-        }
+      }
+      // Only the latest load reports, so an older one does not replace its toast.
+      if (generation !== loadGenerationRef.current) {
+        return;
       }
       if (message) {
         onToast(message);

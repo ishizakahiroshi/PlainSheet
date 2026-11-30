@@ -95,6 +95,21 @@ export default function App() {
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const pendingReplaceNavigation = useRef<{
     from: SearchHit;
+    // The cell text after the replacement, and where the replaced text ends.
+    value: string;
+    end: number;
+    query: string;
+    options: SearchOptions;
+    document: string;
+    loadNonce: number;
+  } | null>(null);
+  // Where the next Replace continues inside the cell it just replaced in, so it
+  // does not match the text it inserted.
+  const replaceCursor = useRef<{
+    row: number;
+    col: number;
+    value: string;
+    offset: number;
     query: string;
     options: SearchOptions;
     document: string;
@@ -557,6 +572,7 @@ export default function App() {
   const recordBeforeChange = () => history.record(sheet.rows, selectionState.selection, snapshot());
   const replaceRowsFromHistory = (entry: HistoryEntry) => {
     pendingReplaceNavigation.current = null;
+    replaceCursor.current = null;
     const { savedRows, settingsChanged } = sheet.meta;
     let nextDirty: boolean;
     if (savedRows) {
@@ -1155,8 +1171,9 @@ export default function App() {
     return true;
   };
   // Resolve the replacement cursor from the refreshed hits, not the old numeric
-  // index while a regex search is still running. A second occurrence in the
-  // same cell stays current; otherwise take the next cell, wrapping at the end.
+  // index while a regex search is still running. A further occurrence in the
+  // same cell, after the replaced text, stays current; otherwise take the next
+  // cell, wrapping at the end.
   useLayoutEffect(() => {
     const pending = pendingReplaceNavigation.current;
     if (!pending) {
@@ -1178,11 +1195,32 @@ export default function App() {
     }
     if (search.pending) return;
     pendingReplaceNavigation.current = null;
+    replaceCursor.current = null;
+    const { from } = pending;
+    const current = sheet.rows[from.row]?.[from.col] ?? "";
+    const matcher = buildMatcher(pending.query, pending.options);
+    let stay = false;
+    if (matcher && current === pending.value && pending.end <= current.length) {
+      matcher.lastIndex = pending.end;
+      stay = matcher.exec(current) !== null;
+    }
     const index = searchHits.findIndex(
-      ({ row, col }) => row > pending.from.row || (row === pending.from.row && col >= pending.from.col),
+      ({ row, col }) => row > from.row || (row === from.row && (stay ? col >= from.col : col > from.col)),
     );
     const nextIndex = index < 0 ? 0 : index;
     const hit = searchHits[nextIndex];
+    if (stay && hit && hit.row === from.row && hit.col === from.col) {
+      replaceCursor.current = {
+        row: from.row,
+        col: from.col,
+        value: current,
+        offset: pending.end,
+        query: pending.query,
+        options: pending.options,
+        document: pending.document,
+        loadNonce: pending.loadNonce,
+      };
+    }
     setActiveSearchIndex(nextIndex);
     if (hit && prepareNavigation(hit.row, hit.col, hit.row, hit.col, false)) {
       selectionState.selectCell(hit.row, hit.col, false);
@@ -1197,6 +1235,7 @@ export default function App() {
     const nextIndex = (activeSearchIndex + direction + searchHits.length) % searchHits.length;
     const hit = searchHits[nextIndex];
     if (!prepareNavigation(hit.row, hit.col)) return;
+    replaceCursor.current = null;
     setActiveSearchIndex(nextIndex);
     setSearchScrollNonce((nonce) => nonce + 1);
     selectionState.selectCell(hit.row, hit.col, false);
@@ -1211,20 +1250,43 @@ export default function App() {
     if (!matcher) {
       return;
     }
-    const singleShot = new RegExp(matcher.source, matcher.flags.replace("g", ""));
     const previous = sheet.rows[hit.row]?.[hit.col] ?? "";
-    const replaced = previous.replace(singleShot, () => replacement);
+    const cursor = replaceCursor.current;
+    const start =
+      cursor &&
+      cursor.row === hit.row &&
+      cursor.col === hit.col &&
+      cursor.value === previous &&
+      cursor.query === query &&
+      cursor.options === searchOptions &&
+      cursor.document === workspace.activeId &&
+      cursor.loadNonce === loadNonce
+        ? cursor.offset
+        : 0;
+    // buildMatcher returns a global matcher, so lastIndex sets where to look.
+    matcher.lastIndex = start;
+    const match = start <= previous.length ? matcher.exec(previous) : null;
+    if (!match) {
+      return;
+    }
+    const replaced =
+      previous.slice(0, match.index) + replacement + previous.slice(match.index + match[0].length);
     if (replaced === previous) {
       return;
     }
+    // After an empty match, step one character on so it is not matched again.
+    const end = match.index + replacement.length + (match[0].length === 0 ? 1 : 0);
     if (!prepareNavigation(hit.row, hit.col, hit.row, hit.col, false)) {
       return;
     }
     recordBeforeChange();
     const next = cloneRows(sheet.rows);
     next[hit.row][hit.col] = replaced;
+    replaceCursor.current = null;
     pendingReplaceNavigation.current = {
       from: hit,
+      value: replaced,
+      end,
       query,
       options: searchOptions,
       document: workspace.activeId,
