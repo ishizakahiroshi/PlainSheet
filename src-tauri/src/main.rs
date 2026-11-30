@@ -213,6 +213,11 @@ async fn write_file(
 // kept only for a folder that does not allow creating files, and for a
 // rename that fails after the whole content was written (the content then
 // fits on the volume, so the in-place write cannot run out of space).
+//
+// The saved file keeps what the original had beyond its content: on Windows
+// ReplaceFileW keeps its ACL and named streams (such as Mark-of-the-Web); on
+// Unix the temporary file is given the original's owner, group and mode. When
+// that cannot be done, or the file has other hard links, it is written in place.
 fn write_replacing(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_replacing_with(target, bytes, |file, bytes| {
         file.write_all(bytes)?;
@@ -233,38 +238,129 @@ fn write_replacing_with(
     if existing.as_ref().is_some_and(|metadata| metadata.permissions().readonly()) {
         return Err(ErrorKind::PermissionDenied.into());
     }
+    // Replacing a file with other hard links would split it from them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if existing.as_ref().is_some_and(|metadata| metadata.nlink() > 1) {
+            return fs::write(target, bytes);
+        }
+    }
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return fs::write(target, bytes);
     };
-    let (temp, mut file) = match create_temp_file(dir, &name.to_string_lossy(), existing.as_ref()) {
+    let (temp, mut file) = match create_temp_file(dir, &name.to_string_lossy(), existing.is_some()) {
         Ok(created) => created,
         // A folder that does not allow creating files: write in place.
         Err(error) if error.kind() == ErrorKind::PermissionDenied => return fs::write(target, bytes),
         Err(error) => return Err(error),
     };
+    #[cfg(unix)]
+    if let Some(original) = existing.as_ref() {
+        if match_owner_and_mode(&file, original).is_err() {
+            // Not allowed to give the file the original's owner or group (a
+            // file of another user): write in place, which keeps them.
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return fs::write(target, bytes);
+        }
+    }
     let written = write_temp(&mut file, bytes);
     drop(file);
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
-    if fs::rename(&temp, target).is_err() {
-        // Another program holds the file, or the file system cannot replace
-        // it: write in place.
+    if replace_file(&temp, target, existing.is_some()).is_err() {
+        // ReplaceFileW can fail after it removed the original: put the new
+        // file in its place.
+        if matches!(fs::symlink_metadata(target), Err(error) if error.kind() == ErrorKind::NotFound)
+            && fs::rename(&temp, target).is_ok()
+        {
+            return Ok(());
+        }
+        // Another program holds the file, the file system cannot replace it,
+        // or its ACL or streams cannot be carried over: write in place.
         let _ = fs::remove_file(&temp);
         return fs::write(target, bytes);
     }
     Ok(())
 }
 
+// Gives the temporary file the original's owner, group and mode. set_permissions
+// is not reduced by the umask, unlike the mode given to open. The setuid,
+// setgid and sticky bits are not carried over.
+#[cfg(unix)]
+fn match_owner_and_mode(file: &fs::File, original: &fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let current = file.metadata()?;
+    if current.uid() != original.uid() || current.gid() != original.gid() {
+        std::os::unix::fs::fchown(file, Some(original.uid()), Some(original.gid()))?;
+    }
+    file.set_permissions(fs::Permissions::from_mode(original.mode() & 0o777))
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn ReplaceFileW(
+        replaced: *const u16,
+        replacement: *const u16,
+        backup: *const u16,
+        flags: u32,
+        exclude: *mut std::ffi::c_void,
+        reserved: *mut std::ffi::c_void,
+    ) -> i32;
+}
+
+// Moves the temporary file over the target. On Windows an existing target is
+// replaced with ReplaceFileW, which keeps its ACL, named streams and
+// attributes; without the ignore flags it fails rather than drop them.
+#[cfg(windows)]
+fn replace_file(temp: &Path, target: &Path, existing: bool) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    if !existing {
+        return fs::rename(temp, target);
+    }
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let (replaced, replacement) = (wide(target), wide(temp));
+    // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the
+    // call; the backup name and the reserved pointers may be null.
+    let replaced_ok = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if replaced_ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file(temp: &Path, target: &Path, _existing: bool) -> std::io::Result<()> {
+    fs::rename(temp, target)
+}
+
 // Creates a new, uniquely named file next to the target. create_new fails
 // instead of opening a file or symlink that someone placed under the name, so
-// the content cannot be redirected elsewhere. On Unix the file gets the
-// original's permissions from the start.
+// the content cannot be redirected elsewhere. On Unix a new file gets 0666 less
+// the umask, as fs::write gives; a replacement starts private (0600) until it
+// is given the original's owner and mode.
 fn create_temp_file(
     dir: &Path,
     name: &str,
-    existing: Option<&fs::Metadata>,
+    replacing: bool,
 ) -> std::io::Result<(PathBuf, fs::File)> {
     let seed = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -281,11 +377,11 @@ fn create_temp_file(
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            options.mode(existing.map_or(0o600, |metadata| metadata.permissions().mode() & 0o7777));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(if replacing { 0o600 } else { 0o666 });
         }
         #[cfg(not(unix))]
-        let _ = existing;
+        let _ = replacing;
         match options.open(&temp) {
             Ok(file) => return Ok((temp, file)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => last_error = Some(error),
@@ -734,6 +830,75 @@ mod tests {
         write_replacing(&file, b"newer\n").unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"newer\n");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keeps_the_alternate_data_streams_and_acl_of_the_saved_file() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-acl-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.csv");
+        fs::write(&file, "old\n").unwrap();
+        // A named stream, as Mark-of-the-Web adds to downloaded files
+        let stream = PathBuf::from(format!("{}:plainsheet-test", file.display()));
+        fs::write(&stream, "note\n").unwrap();
+        // An explicit ACL that no longer inherits from the folder
+        let icacls = |args: &[&str]| {
+            let output = std::process::Command::new("icacls")
+                .arg(&file)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
+        let acl = icacls(&[]);
+
+        write_replacing(&file, b"newer\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read(&stream).unwrap(), b"note\n");
+        assert_eq!(icacls(&[]), acl);
+        // no temporary file is left behind
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_permissions_and_hard_links_of_the_saved_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("plainsheet-mode-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
+
+        // An existing file keeps its mode even where the umask would remove bits
+        let shared = dir.join("shared.csv");
+        fs::write(&shared, "old\n").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o666)).unwrap();
+        write_replacing(&shared, b"newer\n").unwrap();
+        assert_eq!(fs::read(&shared).unwrap(), b"newer\n");
+        assert_eq!(mode(&shared), 0o666);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
+        write_replacing(&shared, b"newest\n").unwrap();
+        assert_eq!(mode(&shared), 0o640);
+
+        // A new file gets the same mode as other new files (0666 less the umask)
+        let plain = dir.join("plain.csv");
+        fs::write(&plain, "a\n").unwrap();
+        let created = dir.join("created.csv");
+        write_replacing(&created, b"a\n").unwrap();
+        assert_eq!(mode(&created), mode(&plain));
+
+        // A file with another hard link is written in place, so both names see it
+        let linked = dir.join("linked.csv");
+        fs::hard_link(&shared, &linked).unwrap();
+        write_replacing(&shared, b"linked\n").unwrap();
+        assert_eq!(fs::read(&linked).unwrap(), b"linked\n");
+        assert_eq!(fs::metadata(&shared).unwrap().nlink(), 2);
 
         fs::remove_dir_all(&dir).unwrap();
     }
