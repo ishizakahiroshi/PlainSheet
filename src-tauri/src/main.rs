@@ -356,7 +356,9 @@ fn replace_file(temp: &Path, target: &Path, _existing: bool) -> std::io::Result<
 // instead of opening a file or symlink that someone placed under the name, so
 // the content cannot be redirected elsewhere. On Unix a new file gets 0666 less
 // the umask, as fs::write gives; a replacement starts private (0600) until it
-// is given the original's owner and mode.
+// is given the original's owner and mode. The name holds only the start of the
+// target's name, so a target whose name is near the file system's limit (255
+// characters or bytes) still gets a temporary file.
 fn create_temp_file(
     dir: &Path,
     name: &str,
@@ -366,6 +368,8 @@ fn create_temp_file(
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
+    // At most 32 characters (128 bytes): with the rest, under 200 bytes.
+    let name: String = name.chars().take(32).collect();
     let mut last_error = None;
     for attempt in 0..16u32 {
         let temp = dir.join(format!(
@@ -834,6 +838,28 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn saves_a_file_whose_name_is_near_the_length_limit() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-long-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // 224 characters: a temporary name that repeats it would pass 255
+        let file = dir.join(format!("{}.csv", "a".repeat(220)));
+        fs::write(&file, "old\n").unwrap();
+
+        let mut wrote_temp = false;
+        write_replacing_with(&file, b"newer\n", |temp, bytes| {
+            wrote_temp = true;
+            temp.write_all(bytes)
+        })
+        .unwrap();
+        // The content went through the temporary file, not an in-place write
+        assert!(wrote_temp);
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn keeps_the_alternate_data_streams_and_acl_of_the_saved_file() {
@@ -862,6 +888,16 @@ mod tests {
         assert_eq!(fs::read(&stream).unwrap(), b"note\n");
         assert_eq!(icacls(&[]), acl);
         // no temporary file is left behind
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // ReplaceFileW itself succeeds here: the save above did not keep the
+        // streams and ACL only by falling back to writing in place
+        let replacement = dir.join("replacement.tmp");
+        fs::write(&replacement, "newest\n").unwrap();
+        replace_file(&replacement, &file, true).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newest\n");
+        assert_eq!(fs::read(&stream).unwrap(), b"note\n");
+        assert_eq!(icacls(&[]), acl);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         fs::remove_dir_all(&dir).unwrap();
