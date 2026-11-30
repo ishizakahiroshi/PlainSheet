@@ -346,7 +346,8 @@ function typedJson(typed: Typed): string {
  *    drops the identity) takes a record that shows exactly the same cells and
  *    that no row took, preferring the one at its own position. A row cut and
  *    pasted into a new line shows its record's cells but not its identity;
- *    this step gives it the record before the emptied line it came from.
+ *    this step gives it the record before the emptied line it came from. A
+ *    record whose own row still shows cells (an edited row) is left to step 3.
  * 3. A row whose identity is its record's takes it when no row took it yet.
  * 4. Only when the source does not know which row each record was (rowIds is
  *    missing), a row left over takes the record at its own position if no
@@ -391,16 +392,24 @@ function matchRecords(
       bind(index, recordIndex);
     }
   });
-  // 2. Rows without their own record: same cells, own position first.
+  // 2. Rows without their own record: same cells, own position first. A record
+  // whose own row still shows cells stays with that row (step 3): only a row
+  // emptied by a cut gives its record up.
+  const emptyKey = rowKey([]);
+  const keptByOwnRow = new Array<boolean>(records.length).fill(false);
+  ownRecord.forEach((recordIndex, index) => {
+    if (recordIndex !== undefined && rowKeys[index] !== emptyKey) keptByOwnRow[recordIndex] = true;
+  });
+  const free = (recordIndex: number) => !taken[recordIndex] && !keptByOwnRow[recordIndex];
   rowKeys.forEach((key, index) => {
     if (ownRecord[index] !== undefined || matched[index] !== undefined) return;
-    if (index < records.length && !taken[index] && recordKeys[index] === key) {
+    if (index < records.length && free(index) && recordKeys[index] === key) {
       bind(index, index);
     }
   });
   const byKey = new Map<string, number[]>();
   recordKeys.forEach((key, index) => {
-    if (!taken[index]) {
+    if (free(index)) {
       const list = byKey.get(key);
       if (list) list.push(index);
       else byKey.set(key, [index]);

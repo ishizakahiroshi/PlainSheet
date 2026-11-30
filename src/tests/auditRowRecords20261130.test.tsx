@@ -142,6 +142,28 @@ describe("rows keep their own record after a cut and paste or an insert (U2-B4)"
     );
   });
 
+  it("keeps a YAML record with its edited row when a new row shows the record's old cells", () => {
+    const yaml = "- name: b # keep-b\n  code: '42'\n- name: a\n  code: 7\n";
+    const { sheet, structured } = open(yaml, "yaml");
+    act(() => sheet.current.updateCell(1, 0, "bb"));
+    act(() => sheet.current.insertRows(3));
+    act(() => sheet.current.updateCell(3, 0, "b"));
+    act(() => sheet.current.updateCell(3, 1, "42"));
+    const out = write(sheet.current.rows, structured, "yaml");
+    expect(out.startsWith("- name: bb # keep-b\n  code: '42'\n- name: a\n  code: 7\n")).toBe(true);
+    expect(out.match(/keep-b/g)).toHaveLength(1);
+  });
+
+  it("keeps a JSON record with its edited row when a new row shows the record's old cells", () => {
+    const { sheet, structured } = open(people);
+    act(() => sheet.current.updateCell(1, 0, "bb"));
+    act(() => sheet.current.insertRows(3));
+    act(() => sheet.current.pasteGrid(3, 0, [["b", "30", "42", ""]]));
+    const out = JSON.parse(write(sheet.current.rows, structured));
+    expect(out[0]).toEqual({ name: "bb", age: 30, code: "42", note: null });
+    expect(out[1]).toEqual({ name: "a", code: 7, note: "x" });
+  });
+
   it("does not give a duplicated row the types of a deleted JSON record at its position", () => {
     const { sheet, structured } = open('[{"name":"a","code":7},{"name":"b","code":"7"}]');
     act(() => sheet.current.deleteRows([2]));
