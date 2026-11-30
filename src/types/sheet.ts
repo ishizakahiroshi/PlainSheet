@@ -100,7 +100,21 @@ export type HistoryEntry = {
   colWidths?: ColumnWidthMap;
   view?: SheetView;
   dirty?: boolean;
+  // The rows the last cut emptied, as they were at this point of the history,
+  // so undo and redo bring back the cut that a paste can move (see useSheet).
+  cut?: CutMemo | null;
 };
+
+// A whole row of a JSON / YAML sheet that was cut: which line it was (its
+// identity), what it showed, and which line of the cut grid it is. Never
+// changed once made, so history entries can share it.
+export type CutRow = {
+  readonly gridRow: number;
+  readonly id: number;
+  readonly row: readonly CellValue[];
+  readonly cells: readonly CellValue[];
+};
+export type CutMemo = readonly CutRow[];
 
 export type SheetView = {
   hiddenRows: number[];

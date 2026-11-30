@@ -568,6 +568,8 @@ export default function App() {
     colWidths: sheet.colWidths,
     view: currentView,
     dirty: sheet.meta.dirty,
+    // Undo and redo bring back the cut a paste can move, and only that one.
+    cut: sheet.cutMemo(),
   });
   const recordBeforeChange = () => history.record(sheet.rows, selectionState.selection, snapshot());
   const replaceRowsFromHistory = (entry: HistoryEntry) => {
@@ -592,6 +594,7 @@ export default function App() {
       entry.rows,
       { ...sheet.meta, dirty: nextDirty },
       entry.colWidths ?? sheet.colWidths,
+      entry.cut ?? null,
     );
     if (entry.range) selectionState.selectRange(entry.range);
     else selectionState.setSelection(entry.selection);

@@ -1,19 +1,17 @@
 import { useMemo, useRef, useState } from "react";
 import { calculateColumnWidths } from "../lib/columnWidth";
-import type { CellValue, ColumnWidthMap, Range, SheetMeta } from "../types/sheet";
+import type { CellValue, ColumnWidthMap, CutMemo, CutRow, Range, SheetMeta } from "../types/sheet";
 import { DEFAULT_META, MAX_GRID_COLS, MAX_GRID_ROWS } from "../types/sheet";
 import { normalizeRange } from "../lib/clipboard";
 import { copyRow, giveRowId, keepRowId, knownRowId, renewRowId } from "../lib/rowIdentity";
-
-// A whole row of a JSON / YAML sheet that was cut: which line it was (its
-// identity), what it showed, and which line of the cut grid it is.
-type CutRow = { gridRow: number; id: number; row: CellValue[]; cells: CellValue[] };
 
 export function useSheet() {
   const [rows, setRowsState] = useState<CellValue[][]>([]);
   const [meta, setMetaState] = useState<SheetMeta>(DEFAULT_META);
   const [colWidths, setColWidths] = useState<ColumnWidthMap>({});
-  const lastCut = useRef<CutRow[] | null>(null);
+  // The rows the last cut emptied. It belongs to the sheet as it is now: undo
+  // and redo put back the memo recorded with the state they restore.
+  const lastCut = useRef<CutMemo | null>(null);
 
   const columnCount = useMemo(() => getColumnCount(rows), [rows]);
 
@@ -169,11 +167,15 @@ export function useSheet() {
     deleteColumns([index]);
   }
 
+  // A restored state (undo, redo, another tab) gets the cut memo recorded with
+  // it, or none: a cut that was undone must not turn a later paste into a move.
   function restoreState(
     nextRows: CellValue[][],
     nextMeta: SheetMeta,
     nextColWidths: ColumnWidthMap,
+    cut: CutMemo | null = null,
   ): void {
+    lastCut.current = cut && cut.length > 0 ? cut : null;
     setRowsState(cloneRows(nextRows));
     setMetaState({ ...nextMeta });
     setColWidths({ ...nextColWidths });
@@ -268,8 +270,9 @@ export function useSheet() {
   // the line that was cut (it takes the identity, and so the file record), and
   // the line it was cut from becomes a new row. Nothing moves when the pasted
   // cells are not the cut cells (the clipboard was changed outside the app),
-  // when the cut line shows its cells again (the cut was undone: a paste is a
-  // copy), or after one paste has moved the rows.
+  // when the cut line shows its cells again, after the cut was undone (the
+  // restored state has no memo: a paste is a copy), or after one paste has
+  // moved the rows (undoing that paste brings the memo back).
   function carryCutRows(next: CellValue[][], startRow: number, grid: CellValue[][]): void {
     const cut = lastCut.current;
     if (!cut) return;
@@ -399,6 +402,7 @@ export function useSheet() {
     autoFitColumn,
     setColumnWidth,
     restoreState,
+    cutMemo: () => lastCut.current,
     setColWidths,
     clearTargets,
     cutTargets,

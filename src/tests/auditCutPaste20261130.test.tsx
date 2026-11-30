@@ -3,7 +3,7 @@
 // 2026-11-29, U2-B4). All values are synthetic.
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { useSheet } from "../hooks/useSheet";
+import { cloneRows, useSheet } from "../hooks/useSheet";
 import { cloneHistoryEntry } from "../hooks/useHistory";
 import { parseTableDocument, serializeTableText } from "../lib/formats";
 import type { CellValue, FileFormat, StructuredSource } from "../types/sheet";
@@ -114,6 +114,56 @@ describe("a cut and pasted row takes its record with it (U2-B4)", () => {
     const out = write(sheet.current.rows, structured, "yaml");
     expect(out.startsWith("- name: b # keep-b\n  code: '42'\n- name: a\n  code: 7\n")).toBe(true);
     expect(out.match(/keep-b/g)).toHaveLength(1);
+  });
+
+  it("keeps the record with a row cut in part and pasted into a row holding the rest", () => {
+    const { sheet, structured } = open(yaml, "yaml");
+    act(() => sheet.current.cutTargets([1], [0]));
+    act(() => sheet.current.insertRows(3));
+    act(() => sheet.current.updateCell(3, 1, "42"));
+    act(() => sheet.current.pasteGrid(3, 0, [["b"]]));
+    const out = write(sheet.current.rows, structured, "yaml");
+    expect(out.startsWith("- name: \"\" # keep-b\n  code: '42'\n")).toBe(true);
+    expect(out.match(/keep-b/g)).toHaveLength(1);
+  });
+
+  it("treats a paste as a copy after the cut was undone and the row edited", () => {
+    const { sheet, structured } = open(yaml, "yaml");
+    const before = { rows: cloneRows(sheet.current.rows), cut: sheet.current.cutMemo() };
+    act(() => sheet.current.cutTargets([1], [0, 1]));
+    // Undo, as the app does it: the rows and the cut memo recorded before the cut.
+    act(() => sheet.current.restoreState(before.rows, sheet.current.meta, {}, before.cut));
+    act(() => sheet.current.updateCell(1, 0, "bb"));
+    act(() => sheet.current.insertRows(3));
+    act(() => sheet.current.pasteGrid(3, 0, [["b", "42"]]));
+    const out = write(sheet.current.rows, structured, "yaml");
+    expect(out.startsWith("- name: bb # keep-b\n  code: '42'\n")).toBe(true);
+    expect(out.match(/keep-b/g)).toHaveLength(1);
+  });
+
+  it("moves the record again when the paste is undone and pasted again", () => {
+    const { sheet, structured } = open(yaml, "yaml");
+    act(() => sheet.current.cutTargets([1], [0, 1]));
+    act(() => sheet.current.insertRows(3));
+    const beforePaste = { rows: cloneRows(sheet.current.rows), cut: sheet.current.cutMemo() };
+    act(() => sheet.current.pasteGrid(3, 0, [["b", "42"]]));
+    // Undo the paste, as the app does it, then paste again.
+    act(() =>
+      sheet.current.restoreState(beforePaste.rows, sheet.current.meta, {}, beforePaste.cut),
+    );
+    act(() => sheet.current.pasteGrid(3, 0, [["b", "42"]]));
+    act(() => sheet.current.updateCell(1, 0, "q"));
+    expect(write(sheet.current.rows, structured, "yaml")).toBe(
+      "- name: q\n- name: a\n  code: 7\n- name: b # keep-b\n  code: '42'\n",
+    );
+  });
+
+  it("forgets the cut when another state is restored without one (a tab switch)", () => {
+    const { sheet } = open(yaml, "yaml");
+    act(() => sheet.current.cutTargets([1], [0, 1]));
+    expect(sheet.current.cutMemo()).not.toBeNull();
+    act(() => sheet.current.restoreState(sheet.current.rows, sheet.current.meta, {}));
+    expect(sheet.current.cutMemo()).toBeNull();
   });
 
   it("moves the record only once", () => {
