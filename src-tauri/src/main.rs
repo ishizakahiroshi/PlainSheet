@@ -318,17 +318,10 @@ extern "system" {
 // attributes; without the ignore flags it fails rather than drop them.
 #[cfg(windows)]
 fn replace_file(temp: &Path, target: &Path, existing: bool) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     if !existing {
         return fs::rename(temp, target);
     }
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>()
-    };
-    let (replaced, replacement) = (wide(target), wide(temp));
+    let (replaced, replacement) = (verbatim_wide(target), verbatim_wide(temp));
     // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the
     // call; the backup name and the reserved pointers may be null.
     let replaced_ok = unsafe {
@@ -345,6 +338,63 @@ fn replace_file(temp: &Path, target: &Path, existing: bool) -> std::io::Result<(
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+// The path as a NUL-terminated UTF-16 string for a Windows API call. ReplaceFileW
+// is not given the long-path handling std gives its own calls, so without the
+// \\?\ prefix it fails once a path passes 260 characters (the temporary name is
+// longer than the target's), and the save would fall back to writing in place.
+// The prefix turns off Windows' own clean-up of the name, so it is added only
+// to an absolute drive or UNC path whose components need none: no "..", and no
+// name ending in a dot or a space. Any other path is passed as given.
+#[cfg(windows)]
+fn verbatim_wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    let encode = |text: &std::ffi::OsStr| {
+        text.encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let as_given = || encode(path.as_os_str());
+    let mut components = path.components();
+    let mut verbatim = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => {
+                let mut text = OsString::from(r"\\?\");
+                text.push(prefix.as_os_str());
+                text
+            }
+            Prefix::UNC(server, share) => {
+                let mut text = OsString::from(r"\\?\UNC\");
+                text.push(server);
+                text.push(r"\");
+                text.push(share);
+                text
+            }
+            // Already verbatim, or a device path: as given.
+            _ => return as_given(),
+        },
+        _ => return as_given(),
+    };
+    if components.next() != Some(Component::RootDir) {
+        return as_given(); // "C:data.csv" is relative to the drive's current folder
+    }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return as_given();
+        };
+        if name
+            .encode_wide()
+            .last()
+            .is_some_and(|last| last == u16::from(b'.') || last == u16::from(b' '))
+        {
+            return as_given();
+        }
+        verbatim.push(r"\");
+        verbatim.push(name);
+    }
+    encode(&verbatim)
 }
 
 #[cfg(not(windows))]
@@ -901,6 +951,56 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaces_a_file_whose_full_path_is_longer_than_max_path() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-deep-{}", std::process::id()));
+        // A full path well over 260 characters, in short folder names
+        let deep = (0..8).fold(dir.clone(), |path, i| {
+            path.join(format!("{i}{}", "d".repeat(39)))
+        });
+        fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("data.csv");
+        assert!(file.as_os_str().len() > 300);
+        fs::write(&file, "old\n").unwrap();
+
+        // ReplaceFileW itself must succeed: a failure would make the save fall
+        // back to writing in place, which a full disk can truncate
+        let replacement = deep.join("replacement.tmp");
+        fs::write(&replacement, "newer\n").unwrap();
+        replace_file(&replacement, &file, true).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read_dir(&deep).unwrap().count(), 1);
+
+        // A full save goes through the temporary file as well
+        write_replacing(&file, b"newest\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newest\n");
+        assert_eq!(fs::read_dir(&deep).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gives_replace_file_verbatim_paths_only_when_they_name_the_same_file() {
+        let text = |path: &str| {
+            let wide = verbatim_wide(Path::new(path));
+            String::from_utf16(&wide[..wide.len() - 1]).unwrap()
+        };
+        assert_eq!(text(r"C:\dir\data.csv"), r"\\?\C:\dir\data.csv");
+        assert_eq!(text(r"C:/dir//./data.csv"), r"\\?\C:\dir\data.csv");
+        assert_eq!(
+            text(r"\\server\share\dir\data.csv"),
+            r"\\?\UNC\server\share\dir\data.csv"
+        );
+        assert_eq!(text(r"\\?\C:\dir\data.csv"), r"\\?\C:\dir\data.csv");
+        // Names that Windows would change without the prefix are left as given
+        assert_eq!(text(r"C:\dir\..\data.csv"), r"C:\dir\..\data.csv");
+        assert_eq!(text(r"C:\dir\data.csv."), r"C:\dir\data.csv.");
+        assert_eq!(text(r"C:\dir \data.csv"), r"C:\dir \data.csv");
+        assert_eq!(text(r"dir\data.csv"), r"dir\data.csv");
     }
 
     #[cfg(unix)]
