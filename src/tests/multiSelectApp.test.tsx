@@ -1221,6 +1221,10 @@ describe("replace all with a regular expression (U3-S1, U3-B5)", () => {
       expect(cell(0, 1)).toBe("first");
       await answer(second!, second!.messages[0]!);
       expect(cell(0, 1)).toBe("first");
+      // The dropped result is reported, not silently ignored.
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The sheet changed while replacing, so nothing was replaced",
+      );
     } finally {
       cleanup();
       vi.unstubAllGlobals();

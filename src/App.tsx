@@ -1318,8 +1318,10 @@ export default function App() {
       showToast(t("toastSearchTooSlow"));
       return;
     }
-    // The result is for the rows the worker read; drop it if the sheet changed.
+    // The result is for the rows the worker read; drop it if the sheet changed,
+    // and say so: otherwise Replace all looks like it did nothing.
     if (revision.current.value !== startRevision) {
+      showToast(t("toastReplaceStale"));
       return;
     }
     const result =
