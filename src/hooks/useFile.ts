@@ -13,6 +13,7 @@ import {
 } from "../lib/csv";
 import { parseTableDocument, serializeTableText, type SerializeOptions } from "../lib/formats";
 import { t } from "../lib/i18n";
+import { withWrittenRows } from "../lib/structured";
 import type {
   CellValue,
   Delimiter,
@@ -289,7 +290,7 @@ export function useFile({
             delimiter,
             dirty: false,
             format,
-            ...savedShape(currentMeta, format, content),
+            ...savedShape(currentMeta, format, content, rows),
           });
           onToast(t("toastSaved"));
           return;
@@ -313,7 +314,7 @@ export function useFile({
         completeSave(
           docId,
           rows,
-          { fileName, delimiter, format, ...savedShape(currentMeta, format, content) },
+          { fileName, delimiter, format, ...savedShape(currentMeta, format, content, rows) },
           { keepDirty: true },
         );
         onToast(t("toastDownloadKeepsUnsaved"));
@@ -351,7 +352,7 @@ export function useFile({
         dirty: false,
         format,
         fileStamp: written.stamp,
-        ...savedShape(currentMeta, format, content),
+        ...savedShape(currentMeta, format, content, rows),
       });
       onRecentPath?.(path);
       onToast(t("toastSaved"));
@@ -387,7 +388,10 @@ export function useFile({
             }
           }
           await writeFileHandle(handle, browserFileText(content, format, currentMeta.encoding));
-          completeSave(docId, rows, { dirty: false, ...savedShape(currentMeta, format, content) });
+          completeSave(docId, rows, {
+            dirty: false,
+            ...savedShape(currentMeta, format, content, rows),
+          });
           onToast(t("toastSaved"));
           return;
         }
@@ -399,7 +403,9 @@ export function useFile({
           browserFileText(content, format, currentMeta.encoding),
           currentMeta.fileName ?? "untitled.csv",
         );
-        completeSave(docId, rows, savedShape(currentMeta, format, content), { keepDirty: true });
+        completeSave(docId, rows, savedShape(currentMeta, format, content, rows), {
+          keepDirty: true,
+        });
         onToast(t("toastDownloadKeepsUnsaved"));
         return;
       }
@@ -429,7 +435,7 @@ export function useFile({
         encoding,
         dirty: false,
         fileStamp: written.stamp,
-        ...savedShape(currentMeta, format, content),
+        ...savedShape(currentMeta, format, content, rows),
       });
       onRecentPath?.(currentMeta.filePath);
       onToast(t("toastSaved"));
@@ -881,12 +887,19 @@ function sameFormat(meta: SheetMeta, format: FileFormat): boolean {
 }
 
 // What the file looks like after a save, apart from its cells: the next save
-// compares against the file as written, not as first opened.
-function savedShape(meta: SheetMeta, format: FileFormat, content: string): Partial<SheetMeta> {
+// compares against the file as written, not as first opened. Each record of a
+// JSON / YAML file is tied to the row it was written from.
+function savedShape(
+  meta: SheetMeta,
+  format: FileFormat,
+  content: string,
+  rows: readonly (readonly CellValue[])[],
+): Partial<SheetMeta> {
   let structured: StructuredSource | undefined;
   if (format === "json" || format === "yaml") {
     try {
-      structured = parseTableDocument(content, format, ",").meta.structured;
+      const written = parseTableDocument(content, format, ",").meta.structured;
+      structured = written && withWrittenRows(written, rows);
     } catch {
       structured = undefined;
     }

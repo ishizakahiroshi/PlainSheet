@@ -3,6 +3,7 @@ import { calculateColumnWidths } from "../lib/columnWidth";
 import type { CellValue, ColumnWidthMap, Range, SheetMeta } from "../types/sheet";
 import { DEFAULT_META, MAX_GRID_COLS, MAX_GRID_ROWS } from "../types/sheet";
 import { normalizeRange } from "../lib/clipboard";
+import { copyRow, keepRowId } from "../lib/rowIdentity";
 
 export function useSheet() {
   const [rows, setRowsState] = useState<CellValue[][]>([]);
@@ -99,7 +100,7 @@ export function useSheet() {
     const target = Math.max(0, Math.min(index, Math.max(columnCount, 1)));
     const baseRows = rows.length > 0 ? rows : [[""]];
     const next = baseRows.map((row) => {
-      const copy = [...row];
+      const copy = copyRow(row);
       while (copy.length < target) {
         copy.push("");
       }
@@ -126,7 +127,12 @@ export function useSheet() {
     if (unique.size === 0) {
       return;
     }
-    const next = rows.map((row) => row.filter((_, colIndex) => !unique.has(colIndex)));
+    const next = rows.map((row) =>
+      keepRowId(
+        row,
+        row.filter((_, colIndex) => !unique.has(colIndex)),
+      ),
+    );
     // Drop widths for deleted columns and shift remaining ones so resize history
     // does not stick to the wrong column after a multi-delete.
     setColWidths((current) => {
@@ -148,7 +154,7 @@ export function useSheet() {
       return remapped;
     });
     setRows(
-      next.map((row) => (row.length ? row : [""])),
+      next.map((row) => (row.length ? row : keepRowId(row, [""]))),
       true,
     );
   }
@@ -239,12 +245,13 @@ export function useSheet() {
     const anchor = indexes[indexes.length - 1]! + 1;
     if (axis === "row") {
       const next = cloneRows(rows);
+      // The copies are new lines of the sheet, not the rows they copy.
       next.splice(anchor, 0, ...indexes.map((i) => [...rows[i]!]));
       setRows(next);
     } else {
       setRows(
         rows.map((row) => {
-          const next = [...row];
+          const next = copyRow(row);
           while (next.length < anchor) next.push("");
           next.splice(anchor, 0, ...indexes.map((i) => row[i] ?? ""));
           return next;
@@ -270,9 +277,16 @@ export function useSheet() {
     const order = Array.from({ length: size }, (_, i) => i);
     const block = order.splice(first, indexes.length);
     order.splice(first + delta, 0, ...block);
-    if (axis === "row") setRows(order.map((i) => [...rows[i]!]));
+    if (axis === "row") setRows(order.map((i) => copyRow(rows[i]!)));
     else {
-      setRows(rows.map((row) => order.map((i) => row[i] ?? "")));
+      setRows(
+        rows.map((row) =>
+          keepRowId(
+            row,
+            order.map((i) => row[i] ?? ""),
+          ),
+        ),
+      );
       const widths: ColumnWidthMap = { ...colWidths };
       order.forEach((old, index) => {
         delete widths[index];
@@ -335,8 +349,10 @@ export function useSheet() {
   };
 }
 
+// Copies keep each row's identity (see lib/rowIdentity), so a JSON / YAML save
+// still knows which record of the file a row came from.
 export function cloneRows(rows: readonly (readonly CellValue[])[]): CellValue[][] {
-  return rows.map((row) => [...row]);
+  return rows.map(copyRow);
 }
 
 export function sameRows(

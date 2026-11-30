@@ -73,6 +73,9 @@ export type StructuredSource = {
   kinds: Record<string, ValueKind[]>;
   // YAML only: the original document, edited in place on save.
   text?: string;
+  // The id (lib/rowIdentity) of the sheet row each record was read into or
+  // written from, so a save finds a row's record wherever the row moved.
+  rowIds?: number[];
 };
 
 export type MarkdownAlignment = "none" | "left" | "center" | "right";
