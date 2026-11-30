@@ -1,14 +1,19 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { calculateColumnWidths } from "../lib/columnWidth";
 import type { CellValue, ColumnWidthMap, Range, SheetMeta } from "../types/sheet";
 import { DEFAULT_META, MAX_GRID_COLS, MAX_GRID_ROWS } from "../types/sheet";
 import { normalizeRange } from "../lib/clipboard";
-import { copyRow, keepRowId } from "../lib/rowIdentity";
+import { copyRow, giveRowId, keepRowId, knownRowId, renewRowId } from "../lib/rowIdentity";
+
+// A whole row of a JSON / YAML sheet that was cut: which line it was (its
+// identity), what it showed, and which line of the cut grid it is.
+type CutRow = { gridRow: number; id: number; row: CellValue[]; cells: CellValue[] };
 
 export function useSheet() {
   const [rows, setRowsState] = useState<CellValue[][]>([]);
   const [meta, setMetaState] = useState<SheetMeta>(DEFAULT_META);
   const [colWidths, setColWidths] = useState<ColumnWidthMap>({});
+  const lastCut = useRef<CutRow[] | null>(null);
 
   const columnCount = useMemo(() => getColumnCount(rows), [rows]);
 
@@ -25,6 +30,7 @@ export function useSheet() {
 
   function loadData(nextRows: CellValue[][], nextMeta: Partial<SheetMeta>): void {
     const cloned = cloneRows(nextRows);
+    lastCut.current = null;
     setRowsState(cloned);
     setMetaState({ ...DEFAULT_META, ...nextMeta, dirty: false });
     setColWidths(calculateColumnWidths(cloned));
@@ -218,6 +224,7 @@ export function useSheet() {
         next[startRow + rowOffset][startCol + colOffset] = grid[rowOffset][colOffset];
       }
     }
+    carryCutRows(next, startRow, grid);
     replaceRows(next, true, false);
     return {
       startRow,
@@ -238,6 +245,56 @@ export function useSheet() {
         }
       }
     if (changed) setRows(next);
+  }
+
+  // A cut is a clear that remembers the whole rows it emptied, so a paste of
+  // the same cells can take each row's file record with it (see carryCutRows).
+  // A row cut only in part keeps its record: it is the same line, edited.
+  function cutTargets(rowIndexes: number[], columns: number[]): void {
+    const cutColumns = new Set(columns);
+    const cut: CutRow[] = [];
+    rowIndexes.forEach((rowIndex, gridRow) => {
+      const row = rows[rowIndex];
+      const id = row ? knownRowId(row) : undefined;
+      if (!row || id === undefined || row.every((cell) => cell === "")) return;
+      if (row.some((cell, colIndex) => cell !== "" && !cutColumns.has(colIndex))) return;
+      cut.push({ gridRow, id, row: [...row], cells: columns.map((c) => row[c] ?? "") });
+    });
+    lastCut.current = cut.length > 0 ? cut : null;
+    clearTargets(rowIndexes, columns);
+  }
+
+  // When a paste puts the cut cells back as whole rows, each pasted row becomes
+  // the line that was cut (it takes the identity, and so the file record), and
+  // the line it was cut from becomes a new row. Nothing moves when the pasted
+  // cells are not the cut cells (the clipboard was changed outside the app),
+  // when the cut line shows its cells again (the cut was undone: a paste is a
+  // copy), or after one paste has moved the rows.
+  function carryCutRows(next: CellValue[][], startRow: number, grid: CellValue[][]): void {
+    const cut = lastCut.current;
+    if (!cut) return;
+    const lineOf = new Map<number, number>();
+    next.forEach((row, index) => {
+      const id = knownRowId(row);
+      if (id !== undefined && !lineOf.has(id)) lineOf.set(id, index);
+    });
+    const moves: { from: number; to: number; id: number }[] = [];
+    for (const entry of cut) {
+      const from = lineOf.get(entry.id);
+      const to = startRow + entry.gridRow;
+      const pasted = grid[entry.gridRow];
+      if (from === undefined || !pasted || to >= next.length) continue;
+      if (!sameCells(pasted, entry.cells) || !sameCells(next[to]!, entry.row)) continue;
+      if (sameCells(next[from]!, entry.row)) continue;
+      moves.push({ from, to, id: entry.id });
+    }
+    if (moves.length === 0) return;
+    const pastedLines = new Set(moves.map((move) => move.to));
+    for (const move of moves) {
+      if (!pastedLines.has(move.from)) renewRowId(next[move.from]!);
+    }
+    for (const move of moves) giveRowId(next[move.to]!, move.id);
+    lastCut.current = null;
   }
 
   function duplicateTargets(axis: "row" | "column", indexes: number[]): void {
@@ -344,6 +401,7 @@ export function useSheet() {
     restoreState,
     setColWidths,
     clearTargets,
+    cutTargets,
     duplicateTargets,
     moveTargets,
   };
@@ -369,6 +427,15 @@ export function sameRows(
     const other = b[rowIndex]!;
     return row.length === other.length && row.every((cell, colIndex) => cell === other[colIndex]);
   });
+}
+
+// The same cells, ignoring empty cells at the end of either row.
+function sameCells(a: readonly CellValue[], b: readonly CellValue[]): boolean {
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    if ((a[index] ?? "") !== (b[index] ?? "")) return false;
+  }
+  return true;
 }
 
 export function getColumnCount(rows: readonly (readonly CellValue[])[]): number {

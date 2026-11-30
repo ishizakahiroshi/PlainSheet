@@ -344,10 +344,12 @@ function typedJson(typed: Typed): string {
  *    record's cells takes that record.
  * 2. A row without its own record (a new row, or one rebuilt by a path that
  *    drops the identity) takes a record that shows exactly the same cells and
- *    that no row took, preferring the one at its own position. A row cut and
- *    pasted into a new line shows its record's cells but not its identity;
- *    this step gives it the record before the emptied line it came from. A
- *    record whose own row still shows cells (an edited row) is left to step 3.
+ *    that no row took, preferring the one at its own position. A cut and
+ *    paste of whole rows moves the identity with the row (useSheet
+ *    cutTargets); a row whose cells were cleared and pasted into a new line
+ *    another way shows its record's cells but not its identity, and this step
+ *    gives it the record before the emptied line it came from. A record whose
+ *    own row still shows cells (an edited row) is left to step 3.
  * 3. A row whose identity is its record's takes it when no row took it yet.
  * 4. Only when the source does not know which row each record was (rowIds is
  *    missing), a row left over takes the record at its own position if no

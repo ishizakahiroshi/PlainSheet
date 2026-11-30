@@ -723,7 +723,7 @@ export default function App() {
       : filter.hasFilters
         ? t("filteredEdit")
         : undefined;
-  const clearSelectedCells = (target = actionTarget()) => {
+  const clearSelectedCells = (target = actionTarget(), cut = false) => {
     const reason = contentReason(target);
     if (!guardMenu() || reason) {
       if (reason) showToast(reason);
@@ -731,7 +731,9 @@ export default function App() {
     }
     if (!targetHasContent(sheet.rows, target)) return;
     recordBeforeChange();
-    sheet.clearTargets(target.rows, target.columns);
+    // A cut remembers the rows it empties, so pasting them moves their records.
+    if (cut) sheet.cutTargets(target.rows, target.columns);
+    else sheet.clearTargets(target.rows, target.columns);
   };
   const cutSelection = async (target = actionTarget()) => {
     const reason = contentReason(target);
@@ -746,7 +748,7 @@ export default function App() {
         showToast(t("staleTarget"));
         return;
       }
-      clearSelectedCells(target);
+      clearSelectedCells(target, true);
     }
   };
   // Only the immediate append row/column may expand the model. The distant

@@ -43,6 +43,16 @@ export function keepRowId<T extends CellValue[]>(from: readonly CellValue[], to:
   return to;
 }
 
+/** Makes `row` the line that had `id` (a row cut and pasted elsewhere). */
+export function giveRowId(row: readonly CellValue[], id: number): void {
+  setId(row, id);
+}
+
+/** Makes `row` a new line of the sheet (the line a row was cut from). */
+export function renewRowId(row: readonly CellValue[]): void {
+  setId(row, nextId++);
+}
+
 /** A copy of the row that is the same line of the sheet. */
 export function copyRow(row: readonly CellValue[]): CellValue[] {
   return keepRowId(row, [...row]);
