@@ -1211,20 +1211,47 @@ describe("replace all with a regular expression (U3-S1, U3-B5)", () => {
       await start([["A", "B"], ["x1", "y"]]);
       const controls = await openRegexSearch("x\\d", "first");
       fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
-      fireEvent.change(controls.getByRole("textbox", { name: "Replace" }), {
-        target: { value: "second" },
-      });
-      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
-      await vi.waitFor(() => expect(replacers()).toHaveLength(2));
-      const [first, second] = replacers();
-      await answer(first!, first!.messages[0]!);
-      expect(cell(0, 1)).toBe("first");
-      await answer(second!, second!.messages[0]!);
-      expect(cell(0, 1)).toBe("first");
+      await vi.waitFor(() => expect(replacers()).toHaveLength(1));
+      // The sheet changes while the worker runs.
+      act(() =>
+        grid().onCellEdited!([1, 1], {
+          kind: GridCellKind.Text,
+          data: "edited",
+          displayData: "edited",
+          allowOverlay: true,
+        }),
+      );
+      const [replacer] = replacers();
+      await answer(replacer!, replacer!.messages[0]!);
+      expect(cell(0, 1)).toBe("x1");
       // The dropped result is reported, not silently ignored.
       expect(screen.getByRole("status")).toHaveTextContent(
         "The sheet changed while replacing, so nothing was replaced",
       );
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("applies only the newest of two Replace all presses, without a false notice", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"]]);
+      // Not idempotent: a press repeated after a false "nothing was replaced"
+      // notice would turn "xx1" into "xxxx1".
+      const controls = await openRegexSearch("x", "xx");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(2));
+      const [first, second] = replacers();
+      // The older press was overtaken by the newer one: its result is dropped quietly.
+      await answer(first!, first!.messages[0]!);
+      expect(cell(0, 1)).toBe("x1");
+      await answer(second!, second!.messages[0]!);
+      expect(cell(0, 1)).toBe("xx1");
+      expect(screen.queryByText(/nothing was replaced/)).toBeNull();
     } finally {
       cleanup();
       vi.unstubAllGlobals();

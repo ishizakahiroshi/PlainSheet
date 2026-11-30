@@ -1309,11 +1309,23 @@ export default function App() {
     sheet.replaceRows(next, true, false);
     showToast(t("toastSearchDone", { count: result.count }));
   };
+  // Which Replace all press is the newest: a result of an older press that a
+  // newer one overtook is dropped without a word, so the newer press is the
+  // only one the user hears about.
+  const replaceAllPress = useRef(0);
   // Called with the latest render's state when a worker replace finishes.
   const finishReplaceAll = useRef<
-    (startRevision: number, request: ReplaceAllRequest, outcome: ReplaceOutcome) => void
+    (
+      press: number,
+      startRevision: number,
+      request: ReplaceAllRequest,
+      outcome: ReplaceOutcome,
+    ) => void
   >(() => undefined);
-  finishReplaceAll.current = (startRevision, request, outcome) => {
+  finishReplaceAll.current = (press, startRevision, request, outcome) => {
+    if (press !== replaceAllPress.current) {
+      return;
+    }
     if (outcome.kind === "timeout") {
       showToast(t("toastSearchTooSlow"));
       return;
@@ -1359,16 +1371,17 @@ export default function App() {
       hiddenRows: view.hiddenRows,
       hiddenColumns: view.hiddenColumns,
     };
+    const press = ++replaceAllPress.current;
     if (!searchOptions.regex) {
       // Plain text matching is linear; replace at once.
-      finishReplaceAll.current(revision.current.value, request, { kind: "unavailable" });
+      finishReplaceAll.current(press, revision.current.value, request, { kind: "unavailable" });
       return;
     }
     // A regular expression runs in a worker with the search's time limit: a
     // search that stopped at its hit limit did not try the pattern on every cell.
     const startRevision = revision.current.value;
     void replaceOffThread(request, SEARCH_TIMEOUT_MS).then((outcome) =>
-      finishReplaceAll.current(startRevision, request, outcome),
+      finishReplaceAll.current(press, startRevision, request, outcome),
     );
   };
 
