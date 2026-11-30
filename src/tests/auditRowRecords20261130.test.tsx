@@ -114,3 +114,42 @@ describe("rows keep their own record (U2-B4)", () => {
     );
   });
 });
+
+describe("rows keep their own record after a cut and paste or an insert (U2-B4)", () => {
+  it("gives a pasted row the record whose cells it shows over the emptied row it was cut from", () => {
+    const { sheet, structured } = open(
+      '[{"name":"b","code":"42","note":null},{"name":"a","code":7,"note":"x"}]',
+    );
+    // Cut: the row's cells are emptied, the row itself stays.
+    act(() => sheet.current.clearTargets([1], [0, 1, 2]));
+    act(() => sheet.current.insertRows(3));
+    act(() => sheet.current.pasteGrid(3, 0, [["b", "42", ""]]));
+    const out = JSON.parse(write(sheet.current.rows, structured));
+    expect(out[1]).toEqual({ name: "a", code: 7, note: "x" });
+    expect(out[2]).toEqual({ name: "b", code: "42", note: null });
+  });
+
+  it("writes a row inserted where a YAML record was deleted as a new map", () => {
+    const yaml =
+      "- name: a\n  code: 1\n- name: b # comment-of-b\n  code: '42'\n  extra: null\n- name: c\n  code: 3\n";
+    const { sheet, structured } = open(yaml, "yaml");
+    act(() => sheet.current.deleteRows([2]));
+    act(() => sheet.current.insertRows(2));
+    act(() => sheet.current.updateCell(2, 0, "n"));
+    act(() => sheet.current.updateCell(2, 1, "5"));
+    expect(write(sheet.current.rows, structured, "yaml")).toBe(
+      "- name: a\n  code: 1\n- name: n\n  code: 5\n- name: c\n  code: 3\n",
+    );
+  });
+
+  it("does not give a duplicated row the types of a deleted JSON record at its position", () => {
+    const { sheet, structured } = open('[{"name":"a","code":7},{"name":"b","code":"7"}]');
+    act(() => sheet.current.deleteRows([2]));
+    act(() => sheet.current.duplicateTargets("row", [1]));
+    act(() => sheet.current.updateCell(2, 0, "d"));
+    expect(JSON.parse(write(sheet.current.rows, structured))).toEqual([
+      { name: "a", code: 7 },
+      { name: "d", code: 7 },
+    ]);
+  });
+});

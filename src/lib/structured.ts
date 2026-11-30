@@ -337,13 +337,21 @@ function typedJson(typed: Typed): string {
 /**
  * Which record of the file each data row came from. Sorting, inserting and
  * deleting rows move rows away from their record's position, and an edited row
- * no longer shows its record's cells, so a row is first tied to its record by
- * the row's identity (lib/rowIdentity), which copies of the row keep.
+ * no longer shows its record's cells, so a row is tied to its record by the
+ * row's identity (lib/rowIdentity), which copies of the row keep. In order:
  *
- * A row without a known identity (one rebuilt by a path that drops it) is
- * matched to a record that shows exactly the same cells, preferring the one at
- * its own position; failing that it takes the record at its position if no
- * other row took it, or none.
+ * 1. A row whose identity is its record's and whose cells are still the
+ *    record's cells takes that record.
+ * 2. A row without its own record (a new row, or one rebuilt by a path that
+ *    drops the identity) takes a record that shows exactly the same cells and
+ *    that no row took, preferring the one at its own position. A row cut and
+ *    pasted into a new line shows its record's cells but not its identity;
+ *    this step gives it the record before the emptied line it came from.
+ * 3. A row whose identity is its record's takes it when no row took it yet.
+ * 4. Only when the source does not know which row each record was (rowIds is
+ *    missing), a row left over takes the record at its own position if no
+ *    other row took it. With rowIds, a row left over is a new row: it must not
+ *    take the comments, keys or types of a deleted record that sat there.
  */
 function matchRecords(
   dataRows: readonly (readonly CellValue[])[],
@@ -357,17 +365,10 @@ function matchRecords(
   source.rowIds?.forEach((id, recordIndex) => {
     if (recordIndex < records.length) recordOfRow.set(id, recordIndex);
   });
-  dataRows.forEach((row, index) => {
+  const ownRecord = dataRows.map((row) => {
     const id = knownRowId(row);
-    const recordIndex = id === undefined ? undefined : recordOfRow.get(id);
-    if (recordIndex !== undefined && !taken[recordIndex]) {
-      matched[index] = recordIndex;
-      taken[recordIndex] = true;
-    }
+    return id === undefined ? undefined : recordOfRow.get(id);
   });
-  if (taken.every(Boolean) || matched.every((recordIndex) => recordIndex !== undefined)) {
-    return matched;
-  }
   const recordKey = (record: Record<string, StructuredValue>) =>
     JSON.stringify(
       headers.map((header) => (Object.hasOwn(record, header) ? record[header]!.cell : "")),
@@ -376,11 +377,25 @@ function matchRecords(
     JSON.stringify(headers.map((_header, index) => row[index] ?? ""));
   const recordKeys = records.map(recordKey);
   const rowKeys = dataRows.map(rowKey);
+  const bind = (index: number, recordIndex: number) => {
+    matched[index] = recordIndex;
+    taken[recordIndex] = true;
+  };
+  // 1. Own record, cells unchanged.
+  ownRecord.forEach((recordIndex, index) => {
+    if (
+      recordIndex !== undefined &&
+      !taken[recordIndex] &&
+      recordKeys[recordIndex] === rowKeys[index]
+    ) {
+      bind(index, recordIndex);
+    }
+  });
+  // 2. Rows without their own record: same cells, own position first.
   rowKeys.forEach((key, index) => {
-    if (matched[index] !== undefined || taken[index]) return;
-    if (index < records.length && recordKeys[index] === key) {
-      matched[index] = index;
-      taken[index] = true;
+    if (ownRecord[index] !== undefined || matched[index] !== undefined) return;
+    if (index < records.length && !taken[index] && recordKeys[index] === key) {
+      bind(index, index);
     }
   });
   const byKey = new Map<string, number[]>();
@@ -392,19 +407,26 @@ function matchRecords(
     }
   });
   rowKeys.forEach((key, index) => {
-    if (matched[index] !== undefined) return;
-    const recordIndex = byKey.get(key)?.shift();
-    if (recordIndex !== undefined) {
-      matched[index] = recordIndex;
-      taken[recordIndex] = true;
+    if (ownRecord[index] !== undefined || matched[index] !== undefined) return;
+    const list = byKey.get(key);
+    while (list?.length && taken[list[0]!]) list.shift();
+    const recordIndex = list?.shift();
+    if (recordIndex !== undefined) bind(index, recordIndex);
+  });
+  // 3. Own record, edited.
+  ownRecord.forEach((recordIndex, index) => {
+    if (recordIndex !== undefined && matched[index] === undefined && !taken[recordIndex]) {
+      bind(index, recordIndex);
     }
   });
-  matched.forEach((recordIndex, index) => {
-    if (recordIndex === undefined && index < records.length && !taken[index]) {
-      matched[index] = index;
-      taken[index] = true;
-    }
-  });
+  // 4. By position, only for a source that cannot tell new rows apart.
+  if (!source.rowIds) {
+    matched.forEach((recordIndex, index) => {
+      if (recordIndex === undefined && index < records.length && !taken[index]) {
+        bind(index, index);
+      }
+    });
+  }
   return matched;
 }
 

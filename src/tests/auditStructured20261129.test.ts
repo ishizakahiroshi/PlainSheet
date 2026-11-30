@@ -2,6 +2,7 @@
 // (U2-S2, U2-B3, U2-B5, U2-B4, U2-B2). All values are synthetic.
 import { describe, expect, it } from "vitest";
 import { parseTableDocument, serializeTableText } from "../lib/formats";
+import { copyRow } from "../lib/rowIdentity";
 import type { CellValue, FileFormat } from "../types/sheet";
 
 // Reads a file the way the app does and writes rows back.
@@ -74,7 +75,11 @@ describe("moved rows keep their own record (U2-B4)", () => {
   it("keeps an edited row on its own record while an identical row stays put", () => {
     // Both records show as ["x", ""]; the second one is the one that has "n".
     const { rows, write } = roundTrip('[{"v":"x"},{"v":"x","n":null}]', "json");
-    const edited = [rows[0]!, ["z", ""], rows[2]!];
+    // An edit keeps the row's identity (the sheet copies rows with copyRow); a
+    // fresh array would be a new row.
+    const first = copyRow(rows[1]!);
+    first[0] = "z";
+    const edited = [rows[0]!, first, rows[2]!];
     expect(JSON.parse(write(edited))).toEqual([{ v: "z" }, { v: "x", n: null }]);
   });
 
