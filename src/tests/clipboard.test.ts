@@ -45,6 +45,12 @@ describe("parseClipboardText", () => {
     expect(parseClipboardText("a, b, c")).toEqual([["a, b, c"]]);
   });
 
+  it("keeps one copied cell with a trailing line break as one cell", () => {
+    expect(parseClipboardText("Tokyo, Japan\r\n")).toEqual([["Tokyo, Japan"]]);
+    expect(parseClipboardText("Tokyo, Japan\n")).toEqual([["Tokyo, Japan"]]);
+    expect(parseClipboardText("Tokyo, Japan\r")).toEqual([["Tokyo, Japan"]]);
+  });
+
   it("still splits multi-line comma text into a grid", () => {
     expect(parseClipboardText("a,b\nc,d")).toEqual([
       ["a", "b"],

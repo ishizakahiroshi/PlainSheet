@@ -52,10 +52,16 @@ export function serializeCsv(
 // eslint-disable-next-line no-control-regex
 const FORMULA_PREFIX = new RegExp("^[\\u0000-\\u001f\\uFEFF]*[=+\\-@\\t\\r\\n]");
 
+// Every delimiter PlainSheet reads (and a spreadsheet may split on).
+const DELIMITERS: readonly Delimiter[] = [",", "\t", ";", "|"];
+
 function serializeCell(cell: CellValue, delimiter: Delimiter, sanitizeFormulas = false): string {
   const value = sanitizeFormulas && FORMULA_PREFIX.test(cell) ? `'${cell}` : cell;
   const mustQuote =
     value.includes(delimiter) ||
+    // With the guard on, also quote other delimiters: a spreadsheet that
+    // splits on one of them would otherwise see a field starting with = + - @.
+    (sanitizeFormulas && DELIMITERS.some((other) => value.includes(other))) ||
     value.includes("\"") ||
     value.includes("\r") ||
     value.includes("\n") ||
@@ -90,7 +96,7 @@ export function hasTrailingNewline(text: string): boolean {
 
 export function detectDelimiter(text: string): Delimiter {
   const sample = text.split(/\r\n|\n|\r/, 5).join("\n");
-  const candidates: Delimiter[] = [",", "\t", ";", "|"];
+  const candidates = DELIMITERS;
 
   let best: Delimiter = ",";
   let bestScore = -1;
