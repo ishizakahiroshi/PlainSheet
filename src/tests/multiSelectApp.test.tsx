@@ -844,6 +844,25 @@ describe("consolidated review regressions: source targets and persisted shape", 
     expect(cell(1, 0)).toBe("insert");
     expect(navigator.clipboard.readText).toHaveBeenCalledTimes(2);
   });
+  it("takes the browser's paste command text from the paste event, never its HTML (U4-S1)", async () => {
+    await start();
+    rectangle(0, 0);
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    const getData = vi.fn((type: string) =>
+      type === "text/plain" ? "plain\tnext" : "<b>synthetic</b>",
+    );
+    Object.defineProperty(pasteEvent, "clipboardData", { value: { getData } });
+    await act(async () => {
+      screen.getByTestId("canvas-boundary").dispatchEvent(pasteEvent);
+    });
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(cell(0, 0)).toBe("plain");
+    expect(cell(1, 0)).toBe("next");
+    expect(getData).toHaveBeenCalledWith("text/plain");
+    expect(getData).not.toHaveBeenCalledWith("text/html");
+    // The event already holds the text: no clipboard permission is asked for.
+    expect(navigator.clipboard.readText).not.toHaveBeenCalled();
+  });
   it("preserves all-empty clipboard dimensions, raw values and real CSV/TSV reopen shapes", async () => {
     await start([[""]]);
     rectangle(0, 0);

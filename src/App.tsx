@@ -802,20 +802,22 @@ export default function App() {
     setSelectedRows([]);
     setSelectedColumns([]);
   };
-  const pasteClipboard = async (target = actionTarget()) => {
+  // `given` is text a paste event already carried; without it the clipboard
+  // is read as text.
+  const pasteClipboard = async (target = actionTarget(), given?: string) => {
     const reason = pasteReason(target);
     if (!guardMenu() || reason) {
       if (reason) showToast(reason);
       return;
     }
-    if (!navigator.clipboard) {
+    if (given === undefined && !navigator.clipboard) {
       showToast(t("toastClipboardUnavailable"));
       return;
     }
     const id = workspace.activeId,
       rev = revision.current.value;
     try {
-      const text = await navigator.clipboard.readText();
+      const text = given ?? (await navigator.clipboard.readText());
       if (!validSnapshot(id, rev)) {
         showToast(t("staleTarget"));
         return;
@@ -1823,7 +1825,7 @@ export default function App() {
             }}
             onCut={() => void cutSelection()}
             onCopy={() => void copySelection()}
-            onPaste={() => void pasteClipboard()}
+            onPaste={(text) => void pasteClipboard(undefined, text)}
             onClear={() => clearSelectedCells()}
             onOpenContextMenu={openContextMenu}
             onHeaderMenuClick={(col, bounds) => {

@@ -63,7 +63,8 @@ type GlideSheetProps = {
   onFill?: (updates: { row: number; col: number; value: string }[]) => void;
   onCut?: () => void;
   onCopy?: () => void;
-  onPaste?: () => void;
+  /** Pastes `text`, or the clipboard's text when none is given. */
+  onPaste?: (text?: string) => void;
   onClear?: () => void;
   onOpenContextMenu: (
     kind: ContextMenuKind,
@@ -970,8 +971,10 @@ export function GlideSheet({
   // as text only. The grid's own paste (turned off below) reads the
   // clipboard's HTML, which a page the text was copied from can fill. The
   // browser's paste command (its menu, Shift+Insert where the key is not
-  // caught above) arrives here as a paste event. A cell editor or other text
-  // field keeps the browser's own paste.
+  // caught above) arrives here as a paste event, which already holds the
+  // text: it is taken from the event as plain text, so no clipboard read (and
+  // no permission prompt some browsers show for one) is needed. A cell editor
+  // or other text field keeps the browser's own paste.
   const handlePasteCapture = (event: React.ClipboardEvent<HTMLDivElement>) => {
     const target = event.target;
     if (
@@ -982,7 +985,7 @@ export function GlideSheet({
       return;
     event.preventDefault();
     event.stopPropagation();
-    onPaste?.();
+    onPaste?.(event.clipboardData?.getData("text/plain"));
   };
 
   const rowMarkerTheme = useMemo(
