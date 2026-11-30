@@ -20,6 +20,9 @@ export function fillSeries(sourceValues: string[], targetCount: number): string[
     const last = numeric[numeric.length - 1]!;
     const decimals = Math.max(...numeric.map((entry) => entry.decimals));
     const step = numeric.length >= 2 ? last.value - numeric[numeric.length - 2]!.value : 1;
+    if (!seriesFits(last.value, step, targetCount, decimals)) {
+      return cycleCopy(sourceValues, targetCount);
+    }
     return Array.from({ length: targetCount }, (_, index) =>
       formatNumber(last.value + step * (index + 1), decimals, last.width),
     );
@@ -41,6 +44,9 @@ export function fillSeries(sourceValues: string[], targetCount: number): string[
     const last = entries[entries.length - 1]!;
     const prev = entries.length >= 2 ? entries[entries.length - 2]! : null;
     const step = prev ? last.number - prev.number : 1;
+    if (!seriesFits(last.number, step, targetCount)) {
+      return cycleCopy(sourceValues, targetCount);
+    }
     return Array.from({ length: targetCount }, (_, index) => {
       const next = last.number + step * (index + 1);
       const body = String(Math.abs(next)).padStart(last.width, "0");
@@ -48,7 +54,14 @@ export function fillSeries(sourceValues: string[], targetCount: number): string[
     });
   }
 
-  return Array.from({ length: targetCount }, (_, index) => sourceValues[index % sourceValues.length]!);
+  return cycleCopy(sourceValues, targetCount);
+}
+
+function cycleCopy(sourceValues: string[], targetCount: number): string[] {
+  return Array.from(
+    { length: targetCount },
+    (_, index) => sourceValues[index % sourceValues.length]!,
+  );
 }
 
 /**
@@ -105,9 +118,14 @@ function parsePlainNumber(value: string): PlainNumber | null {
     return null;
   }
   const integer = match[1]!;
+  const decimals = match[2]?.length ?? 0;
+  // Long IDs and order numbers lose digits as a float: copy them instead.
+  if (!seriesFits(parsed, 0, 0, decimals)) {
+    return null;
+  }
   return {
     value: parsed,
-    decimals: match[2]?.length ?? 0,
+    decimals,
     width: integer.length > 1 && integer.startsWith("0") ? integer.length : 0,
   };
 }
@@ -160,16 +178,44 @@ function formatDate(day: number, style: ParsedDate): string {
 
 // A trailing run of digits. A "-" before it is part of the text ("item-1"),
 // not a minus sign: values that are only a number are handled above.
+// Scans back from the end instead of using a regular expression, so a long
+// run of digits that does not end the value stays linear in its length.
 function parseTrailingNumber(
   value: string,
 ): { prefix: string; number: number; width: number } | null {
-  const match = value.match(/^(.*?)(\d+)$/);
-  if (!match) {
+  let start = value.length;
+  while (start > 0) {
+    const code = value.charCodeAt(start - 1);
+    if (code < 48 || code > 57) {
+      break;
+    }
+    start -= 1;
+  }
+  if (start === value.length) {
     return null;
   }
-  const number = Number(match[2]);
-  if (!Number.isFinite(number)) {
+  const prefix = value.slice(0, start);
+  // Same values as the former /^(.*?)(\d+)$/: "." does not cross line breaks
+  // (LF, CR, and the Unicode line and paragraph separators).
+  if (/[\n\r\p{Zl}\p{Zp}]/u.test(prefix)) {
     return null;
   }
-  return { prefix: match[1]!, number, width: match[2]!.length };
+  const digits = value.slice(start);
+  const number = Number(digits);
+  // Beyond the safe integers, number + step is not the next ID: copy instead.
+  if (!Number.isSafeInteger(number)) {
+    return null;
+  }
+  return { prefix, number, width: digits.length };
+}
+
+// The series stays exact only while every value it produces is a safe integer
+// (or, with decimals, within the same range once scaled).
+function seriesFits(last: number, step: number, count: number, decimals = 0): boolean {
+  const scale = 10 ** decimals;
+  const end = last + step * count;
+  return (
+    Math.abs(last) * scale <= Number.MAX_SAFE_INTEGER &&
+    Math.abs(end) * scale <= Number.MAX_SAFE_INTEGER
+  );
 }

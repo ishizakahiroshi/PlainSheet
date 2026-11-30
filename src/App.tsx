@@ -1718,15 +1718,16 @@ export default function App() {
               recordBeforeChange();
               const next = cloneRows(sheet.rows);
               while (next.length < maxRow) {
-                next.push(Array.from({ length: maxCol }, () => ""));
+                next.push([]);
               }
-              for (const row of next) {
-                while (row.length < maxCol) {
+              // Widen only the rows the fill writes to, as ensureSize does for
+              // edits: short rows of a ragged CSV keep their length.
+              for (const update of updates) {
+                const row = next[update.row]!;
+                while (row.length < update.col) {
                   row.push("");
                 }
-              }
-              for (const update of updates) {
-                next[update.row]![update.col] = update.value;
+                row[update.col] = update.value;
               }
               sheet.replaceRows(next, true, false);
             }}
