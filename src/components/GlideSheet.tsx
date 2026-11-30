@@ -24,6 +24,10 @@ import { t } from "../lib/i18n";
 import { targetRanges } from "../lib/selectionTarget";
 import { fillAlongAxis, positiveModulo } from "../lib/autofill";
 
+// The grid's own paste is off: it reads the clipboard's HTML. Pastes reach the
+// app as text instead (see handlePasteCapture).
+const TEXT_ONLY_PASTE = { paste: false } as const;
+
 type GlideSheetProps = {
   rows: CellValue[][];
   /** Optional mapping from visible row index → source row index (filter mode). */
@@ -950,7 +954,7 @@ export function GlideSheet({
         ? onCut
         : command && key === "c"
           ? onCopy
-          : command && key === "v"
+          : (command && key === "v") || (event.shiftKey && !command && key === "insert")
             ? onPaste
             : !command && (key === "delete" || key === "backspace")
               ? onClear
@@ -960,6 +964,25 @@ export function GlideSheet({
       event.stopPropagation();
       action();
     }
+  };
+
+  // Every paste into the grid goes through onPaste, which reads the clipboard
+  // as text only. The grid's own paste (turned off below) reads the
+  // clipboard's HTML, which a page the text was copied from can fill. The
+  // browser's paste command (its menu, Shift+Insert where the key is not
+  // caught above) arrives here as a paste event. A cell editor or other text
+  // field keeps the browser's own paste.
+  const handlePasteCapture = (event: React.ClipboardEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    onPaste?.();
   };
 
   const rowMarkerTheme = useMemo(
@@ -976,6 +999,7 @@ export function GlideSheet({
       tabIndex={-1}
       onKeyDownCapture={handleKeyDownCapture}
       onMouseDownCapture={handleMouseDownCapture}
+      onPasteCapture={handlePasteCapture}
     >
       <DataEditor
         ref={ref}
@@ -997,6 +1021,9 @@ export function GlideSheet({
         freezeColumns={Math.max(0, freezeColumns)}
         rowHeight={rowHeight}
         headerHeight={headerHeight}
+        keybindings={TEXT_ONLY_PASTE}
+        // Not reached while the grid's paste is off; kept so a paste the grid
+        // still hands over goes through the same checks as every other paste.
         onPaste={(target, values) => {
           onPasteGrid(
             toSourceRow(target[1]),
