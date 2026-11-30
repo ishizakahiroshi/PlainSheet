@@ -1257,4 +1257,32 @@ describe("replace all with a regular expression (U3-S1, U3-B5)", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("reports a dropped Replace all result when a press in another tab came after it", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"]]);
+      const controls = await openRegexSearch("x", "xx");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(1));
+      // Another tab, and Replace all there while the first tab's worker runs.
+      fireEvent.click(screen.getByRole("button", { name: "New sheet" }));
+      const searcher = FakeWorker.all[0]!;
+      const asked = searcher.messages.length;
+      await vi.waitFor(() => expect(searcher.messages.length).toBeGreaterThan(asked));
+      await answer(searcher, searcher.messages.at(-1)!);
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(2));
+      const [first] = replacers();
+      await answer(first!, first!.messages[0]!);
+      // The first tab's result is not applied, and the user is told so.
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The sheet changed while replacing, so nothing was replaced",
+      );
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -1309,23 +1309,27 @@ export default function App() {
     sheet.replaceRows(next, true, false);
     showToast(t("toastSearchDone", { count: result.count }));
   };
-  // Which Replace all press is the newest: a result of an older press that a
-  // newer one overtook is dropped without a word, so the newer press is the
-  // only one the user hears about.
-  const replaceAllPress = useRef(0);
+  // Which Replace all press is the newest in each tab: a result of an older
+  // press that a newer one in the same tab overtook is dropped without a word,
+  // so the newer press is the only one the user hears about. A press in another
+  // tab does not overtake it: that result gets the "sheet changed" notice below.
+  const replaceAllPresses = useRef(0);
+  const newestReplaceAll = useRef(new Map<string, number>());
   // Called with the latest render's state when a worker replace finishes.
   const finishReplaceAll = useRef<
     (
       press: number,
+      documentId: string,
       startRevision: number,
       request: ReplaceAllRequest,
       outcome: ReplaceOutcome,
     ) => void
   >(() => undefined);
-  finishReplaceAll.current = (press, startRevision, request, outcome) => {
-    if (press !== replaceAllPress.current) {
+  finishReplaceAll.current = (press, documentId, startRevision, request, outcome) => {
+    if (press !== newestReplaceAll.current.get(documentId)) {
       return;
     }
+    newestReplaceAll.current.delete(documentId);
     if (outcome.kind === "timeout") {
       showToast(t("toastSearchTooSlow"));
       return;
@@ -1371,17 +1375,21 @@ export default function App() {
       hiddenRows: view.hiddenRows,
       hiddenColumns: view.hiddenColumns,
     };
-    const press = ++replaceAllPress.current;
+    const press = ++replaceAllPresses.current;
+    const documentId = revision.current.id;
+    newestReplaceAll.current.set(documentId, press);
     if (!searchOptions.regex) {
       // Plain text matching is linear; replace at once.
-      finishReplaceAll.current(press, revision.current.value, request, { kind: "unavailable" });
+      finishReplaceAll.current(press, documentId, revision.current.value, request, {
+        kind: "unavailable",
+      });
       return;
     }
     // A regular expression runs in a worker with the search's time limit: a
     // search that stopped at its hit limit did not try the pattern on every cell.
     const startRevision = revision.current.value;
     void replaceOffThread(request, SEARCH_TIMEOUT_MS).then((outcome) =>
-      finishReplaceAll.current(press, startRevision, request, outcome),
+      finishReplaceAll.current(press, documentId, startRevision, request, outcome),
     );
   };
 
