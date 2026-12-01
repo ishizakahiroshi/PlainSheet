@@ -379,11 +379,14 @@ jobs:
   # the Windows exe attached above. The job opens a pull request against
   # microsoft/winget-pkgs from the token owner's fork; the version is
   # installable once Microsoft merges it. Stable tags only.
+  # PlainSheet is not distributed through winget at the moment, so the job runs
+  # only when the repository variable WINGET_ENABLED is 'true'. Otherwise it is
+  # skipped before the environment is entered, and nothing waits for approval.
   winget:
     name: Open winget pull request
     needs: release
     if: >-
-      always() && (
+      always() && vars.WINGET_ENABLED == 'true' && (
         (github.event_name == 'push' && needs.release.result == 'success' && !contains(github.ref_name, '-')) ||
         (github.event_name == 'workflow_dispatch' && inputs.channel == 'winget')
       )

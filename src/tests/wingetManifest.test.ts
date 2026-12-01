@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import {
   PACKAGE_ID,
   buildManifests,
@@ -76,6 +77,16 @@ describe("winget manifests", () => {
     await expect(publish(dir, "v0.2.0-rc.1", { dryRunDir: out, env: {} })).rejects.toThrow(
       /stable/,
     );
+  });
+
+  it("workflow skips the winget job, and its approval prompt, unless it is enabled", () => {
+    const workflow = parseYaml(
+      readFileSync(join(repoRoot, ".github", "workflows", "tauri-release.yml"), "utf8"),
+    );
+    const condition: string = workflow.jobs.winget.if;
+    // The repository variable gates both the tag push and the manual run.
+    expect(condition).toMatch(/^always\(\) && vars\.WINGET_ENABLED == 'true' && \(/);
+    expect(workflow.jobs.winget.environment).toBe("winget-publish");
   });
 
   it("workflow gives the cross-repository token to the winget step only", () => {
