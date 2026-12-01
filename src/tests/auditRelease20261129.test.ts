@@ -27,13 +27,12 @@ const publishScript: string = releaseJob.steps.find(
   (step: { name?: string }) => step.name === "Create or update GitHub Release",
 ).run;
 
-// The step runs under bash on the runner. On Windows, Git for Windows' bash.
+// The step runs under bash on an Ubuntu runner and uses mapfile (bash 4+).
+// macOS ships bash 3.2, so these tests are skipped where mapfile is missing.
+// On Windows, Git for Windows' bash.
 function findBash(): string | null {
-  if (process.platform !== "win32") {
-    return "bash";
-  }
-  const git = "C:\\Program Files\\Git\\bin\\bash.exe";
-  return existsSync(git) ? git : null;
+  const candidate = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
+  return spawnSync(candidate, ["-c", "type mapfile"]).status === 0 ? candidate : null;
 }
 const bash = findBash();
 const posix = (path: string) => path.replace(/\\/g, "/");
@@ -130,7 +129,9 @@ describe("release job trigger (U5-B1)", () => {
   });
 });
 
-describe.skipIf(bash === null)("publishing the release assets", () => {
+// Each test starts bash several times; on a loaded Windows machine that can take
+// longer than the default 5 seconds.
+describe.skipIf(bash === null)("publishing the release assets", { timeout: 60_000 }, () => {
   const built = { "app.zip": "build 2", "SHA256SUMS.txt": "sums 2" };
 
   it("creates a new release with every asset", () => {
