@@ -208,46 +208,218 @@ async fn write_file(
 
 // Writes the new content to a temporary file next to the target and moves it
 // over the target, so a failure part way (a full disk, a lost network drive)
-// leaves the original file whole. Falls back to writing in place when the
-// folder does not allow creating files.
+// leaves the original file whole. A failed write or flush of the temporary
+// file returns the error without touching the original. Writing in place is
+// kept only for a folder that does not allow creating files, and for a
+// rename that fails after the whole content was written (the content then
+// fits on the volume, so the in-place write cannot run out of space).
+//
+// The saved file keeps what the original had beyond its content: on Windows
+// ReplaceFileW keeps its ACL and named streams (such as Mark-of-the-Web); on
+// Unix the temporary file is given the original's owner, group and mode. When
+// that cannot be done, or the file has other hard links, it is written in place.
 fn write_replacing(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_replacing_with(target, bytes, |file, bytes| {
+        file.write_all(bytes)?;
+        match file.sync_all() {
+            // A file system that cannot flush: the data is written.
+            Err(error) if error.kind() == ErrorKind::Unsupported => Ok(()),
+            result => result,
+        }
+    })
+}
+
+fn write_replacing_with(
+    target: &Path,
+    bytes: &[u8],
+    write_temp: impl FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let existing = fs::metadata(target).ok();
     if existing.as_ref().is_some_and(|metadata| metadata.permissions().readonly()) {
         return Err(ErrorKind::PermissionDenied.into());
     }
+    // Replacing a file with other hard links would split it from them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if existing.as_ref().is_some_and(|metadata| metadata.nlink() > 1) {
+            return fs::write(target, bytes);
+        }
+    }
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return fs::write(target, bytes);
     };
-    let Ok((temp, mut file)) = create_temp_file(dir, &name.to_string_lossy(), existing.as_ref()) else {
+    let (temp, mut file) = match create_temp_file(dir, &name.to_string_lossy(), existing.is_some()) {
+        Ok(created) => created,
         // A folder that does not allow creating files: write in place.
-        return fs::write(target, bytes);
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return fs::write(target, bytes),
+        Err(error) => return Err(error),
     };
-    let written = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, target)
-    })();
-    if written.is_err() {
+    #[cfg(unix)]
+    if let Some(original) = existing.as_ref() {
+        if match_owner_and_mode(&file, original).is_err() {
+            // Not allowed to give the file the original's owner or group (a
+            // file of another user): write in place, which keeps them.
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return fs::write(target, bytes);
+        }
+    }
+    let written = write_temp(&mut file, bytes);
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if replace_file(&temp, target, existing.is_some()).is_err() {
+        // ReplaceFileW can fail after it removed the original: put the new
+        // file in its place.
+        if matches!(fs::symlink_metadata(target), Err(error) if error.kind() == ErrorKind::NotFound)
+            && fs::rename(&temp, target).is_ok()
+        {
+            return Ok(());
+        }
+        // Another program holds the file, the file system cannot replace it,
+        // or its ACL or streams cannot be carried over: write in place.
         let _ = fs::remove_file(&temp);
         return fs::write(target, bytes);
     }
     Ok(())
 }
 
+// Gives the temporary file the original's owner, group and mode. set_permissions
+// is not reduced by the umask, unlike the mode given to open. The setuid,
+// setgid and sticky bits are not carried over.
+#[cfg(unix)]
+fn match_owner_and_mode(file: &fs::File, original: &fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let current = file.metadata()?;
+    if current.uid() != original.uid() || current.gid() != original.gid() {
+        std::os::unix::fs::fchown(file, Some(original.uid()), Some(original.gid()))?;
+    }
+    file.set_permissions(fs::Permissions::from_mode(original.mode() & 0o777))
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn ReplaceFileW(
+        replaced: *const u16,
+        replacement: *const u16,
+        backup: *const u16,
+        flags: u32,
+        exclude: *mut std::ffi::c_void,
+        reserved: *mut std::ffi::c_void,
+    ) -> i32;
+}
+
+// Moves the temporary file over the target. On Windows an existing target is
+// replaced with ReplaceFileW, which keeps its ACL, named streams and
+// attributes; without the ignore flags it fails rather than drop them.
+#[cfg(windows)]
+fn replace_file(temp: &Path, target: &Path, existing: bool) -> std::io::Result<()> {
+    if !existing {
+        return fs::rename(temp, target);
+    }
+    let (replaced, replacement) = (verbatim_wide(target), verbatim_wide(temp));
+    // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the
+    // call; the backup name and the reserved pointers may be null.
+    let replaced_ok = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if replaced_ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+// The path as a NUL-terminated UTF-16 string for a Windows API call. ReplaceFileW
+// is not given the long-path handling std gives its own calls, so without the
+// \\?\ prefix it fails once a path passes 260 characters (the temporary name is
+// longer than the target's), and the save would fall back to writing in place.
+// The prefix turns off Windows' own clean-up of the name, so it is added only
+// to an absolute drive or UNC path whose components need none: no "..", and no
+// name ending in a dot or a space. Any other path is passed as given.
+#[cfg(windows)]
+fn verbatim_wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    let encode = |text: &std::ffi::OsStr| {
+        text.encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let as_given = || encode(path.as_os_str());
+    let mut components = path.components();
+    let mut verbatim = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => {
+                let mut text = OsString::from(r"\\?\");
+                text.push(prefix.as_os_str());
+                text
+            }
+            Prefix::UNC(server, share) => {
+                let mut text = OsString::from(r"\\?\UNC\");
+                text.push(server);
+                text.push(r"\");
+                text.push(share);
+                text
+            }
+            // Already verbatim, or a device path: as given.
+            _ => return as_given(),
+        },
+        _ => return as_given(),
+    };
+    if components.next() != Some(Component::RootDir) {
+        return as_given(); // "C:data.csv" is relative to the drive's current folder
+    }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return as_given();
+        };
+        if name
+            .encode_wide()
+            .last()
+            .is_some_and(|last| last == u16::from(b'.') || last == u16::from(b' '))
+        {
+            return as_given();
+        }
+        verbatim.push(r"\");
+        verbatim.push(name);
+    }
+    encode(&verbatim)
+}
+
+#[cfg(not(windows))]
+fn replace_file(temp: &Path, target: &Path, _existing: bool) -> std::io::Result<()> {
+    fs::rename(temp, target)
+}
+
 // Creates a new, uniquely named file next to the target. create_new fails
 // instead of opening a file or symlink that someone placed under the name, so
-// the content cannot be redirected elsewhere. On Unix the file gets the
-// original's permissions from the start.
+// the content cannot be redirected elsewhere. On Unix a new file gets 0666 less
+// the umask, as fs::write gives; a replacement starts private (0600) until it
+// is given the original's owner and mode. The name holds only the start of the
+// target's name, so a target whose name is near the file system's limit (255
+// characters or bytes) still gets a temporary file.
 fn create_temp_file(
     dir: &Path,
     name: &str,
-    existing: Option<&fs::Metadata>,
+    replacing: bool,
 ) -> std::io::Result<(PathBuf, fs::File)> {
     let seed = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
+    // At most 32 characters (128 bytes): with the rest, under 200 bytes.
+    let name: String = name.chars().take(32).collect();
     let mut last_error = None;
     for attempt in 0..16u32 {
         let temp = dir.join(format!(
@@ -259,11 +431,11 @@ fn create_temp_file(
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            options.mode(existing.map_or(0o600, |metadata| metadata.permissions().mode() & 0o7777));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(if replacing { 0o600 } else { 0o666 });
         }
         #[cfg(not(unix))]
-        let _ = existing;
+        let _ = replacing;
         match options.open(&temp) {
             Ok(file) => return Ok((temp, file)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => last_error = Some(error),
@@ -680,6 +852,189 @@ mod tests {
         // the stamp taken before the write no longer matches (the size differs;
         // file times can stay equal within the clock's resolution)
         assert_ne!(stamp_of(&fs::metadata(&file).unwrap()), stamp);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_temporary_write_leaves_the_original_untouched() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-full-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.csv");
+        fs::write(&file, "old\n").unwrap();
+
+        // A full disk while writing the temporary file
+        let result = write_replacing_with(&file, b"much newer content\n", |file, bytes| {
+            file.write_all(&bytes[..4])?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"old\n");
+        // A failed flush to disk
+        let result = write_replacing_with(&file, b"much newer content\n", |file, bytes| {
+            file.write_all(bytes)?;
+            Err(std::io::Error::other("sync failed"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"old\n");
+        // no temporary file is left behind
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A normal save afterwards still replaces the file
+        write_replacing(&file, b"newer\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saves_a_file_whose_name_is_near_the_length_limit() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-long-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // 224 characters: a temporary name that repeats it would pass 255
+        let file = dir.join(format!("{}.csv", "a".repeat(220)));
+        fs::write(&file, "old\n").unwrap();
+
+        let mut wrote_temp = false;
+        write_replacing_with(&file, b"newer\n", |temp, bytes| {
+            wrote_temp = true;
+            temp.write_all(bytes)
+        })
+        .unwrap();
+        // The content went through the temporary file, not an in-place write
+        assert!(wrote_temp);
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keeps_the_alternate_data_streams_and_acl_of_the_saved_file() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-acl-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.csv");
+        fs::write(&file, "old\n").unwrap();
+        // A named stream, as Mark-of-the-Web adds to downloaded files
+        let stream = PathBuf::from(format!("{}:plainsheet-test", file.display()));
+        fs::write(&stream, "note\n").unwrap();
+        // An explicit ACL that no longer inherits from the folder
+        let icacls = |args: &[&str]| {
+            let output = std::process::Command::new("icacls")
+                .arg(&file)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
+        let acl = icacls(&[]);
+
+        write_replacing(&file, b"newer\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read(&stream).unwrap(), b"note\n");
+        assert_eq!(icacls(&[]), acl);
+        // no temporary file is left behind
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // ReplaceFileW itself succeeds here: the save above did not keep the
+        // streams and ACL only by falling back to writing in place
+        let replacement = dir.join("replacement.tmp");
+        fs::write(&replacement, "newest\n").unwrap();
+        replace_file(&replacement, &file, true).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newest\n");
+        assert_eq!(fs::read(&stream).unwrap(), b"note\n");
+        assert_eq!(icacls(&[]), acl);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaces_a_file_whose_full_path_is_longer_than_max_path() {
+        let dir = std::env::temp_dir().join(format!("plainsheet-deep-{}", std::process::id()));
+        // A full path well over 260 characters, in short folder names
+        let deep = (0..8).fold(dir.clone(), |path, i| {
+            path.join(format!("{i}{}", "d".repeat(39)))
+        });
+        fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("data.csv");
+        assert!(file.as_os_str().len() > 300);
+        fs::write(&file, "old\n").unwrap();
+
+        // ReplaceFileW itself must succeed: a failure would make the save fall
+        // back to writing in place, which a full disk can truncate
+        let replacement = deep.join("replacement.tmp");
+        fs::write(&replacement, "newer\n").unwrap();
+        replace_file(&replacement, &file, true).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newer\n");
+        assert_eq!(fs::read_dir(&deep).unwrap().count(), 1);
+
+        // A full save goes through the temporary file as well
+        write_replacing(&file, b"newest\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"newest\n");
+        assert_eq!(fs::read_dir(&deep).unwrap().count(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gives_replace_file_verbatim_paths_only_when_they_name_the_same_file() {
+        let text = |path: &str| {
+            let wide = verbatim_wide(Path::new(path));
+            String::from_utf16(&wide[..wide.len() - 1]).unwrap()
+        };
+        assert_eq!(text(r"C:\dir\data.csv"), r"\\?\C:\dir\data.csv");
+        assert_eq!(text(r"C:/dir//./data.csv"), r"\\?\C:\dir\data.csv");
+        assert_eq!(
+            text(r"\\server\share\dir\data.csv"),
+            r"\\?\UNC\server\share\dir\data.csv"
+        );
+        assert_eq!(text(r"\\?\C:\dir\data.csv"), r"\\?\C:\dir\data.csv");
+        // Names that Windows would change without the prefix are left as given
+        assert_eq!(text(r"C:\dir\..\data.csv"), r"C:\dir\..\data.csv");
+        assert_eq!(text(r"C:\dir\data.csv."), r"C:\dir\data.csv.");
+        assert_eq!(text(r"C:\dir \data.csv"), r"C:\dir \data.csv");
+        assert_eq!(text(r"dir\data.csv"), r"dir\data.csv");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_permissions_and_hard_links_of_the_saved_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("plainsheet-mode-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
+
+        // An existing file keeps its mode even where the umask would remove bits
+        let shared = dir.join("shared.csv");
+        fs::write(&shared, "old\n").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o666)).unwrap();
+        write_replacing(&shared, b"newer\n").unwrap();
+        assert_eq!(fs::read(&shared).unwrap(), b"newer\n");
+        assert_eq!(mode(&shared), 0o666);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
+        write_replacing(&shared, b"newest\n").unwrap();
+        assert_eq!(mode(&shared), 0o640);
+
+        // A new file gets the same mode as other new files (0666 less the umask)
+        let plain = dir.join("plain.csv");
+        fs::write(&plain, "a\n").unwrap();
+        let created = dir.join("created.csv");
+        write_replacing(&created, b"a\n").unwrap();
+        assert_eq!(mode(&created), mode(&plain));
+
+        // A file with another hard link is written in place, so both names see it
+        let linked = dir.join("linked.csv");
+        fs::hard_link(&shared, &linked).unwrap();
+        write_replacing(&shared, b"linked\n").unwrap();
+        assert_eq!(fs::read(&linked).unwrap(), b"linked\n");
+        assert_eq!(fs::metadata(&shared).unwrap().nlink(), 2);
 
         fs::remove_dir_all(&dir).unwrap();
     }

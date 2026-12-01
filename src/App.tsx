@@ -12,8 +12,10 @@ import { FilterPopover, type FilterPopoverState } from "./components/FilterPopov
 import { FormulaBar } from "./components/FormulaBar";
 import { HelpModal } from "./components/HelpModal";
 import { SearchPanel, type SearchOptions } from "./components/SearchPanel";
-import { useSearchHits } from "./hooks/useSearchHits";
-import { buildMatcher, type SearchHit } from "./lib/search";
+import { SEARCH_TIMEOUT_MS, useSearchHits } from "./hooks/useSearchHits";
+import { replaceOffThread, type ReplaceOutcome } from "./lib/replaceOffThread";
+import { buildMatcher, replaceInRows, type ReplaceResult, type SearchHit } from "./lib/search";
+import type { ReplaceRequest } from "./lib/search.worker";
 import { GlideSheet } from "./components/GlideSheet";
 import { columnName } from "./lib/columns";
 import { SettingsModal } from "./components/SettingsModal";
@@ -57,6 +59,8 @@ import {
 } from "./lib/selectionTarget";
 import type { CellValue, Range, Selection, SheetMeta } from "./types/sheet";
 
+type ReplaceAllRequest = Omit<ReplaceRequest, "type">;
+
 type PendingConfirm = {
   action: () => void;
   message: string;
@@ -91,6 +95,21 @@ export default function App() {
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const pendingReplaceNavigation = useRef<{
     from: SearchHit;
+    // The cell text after the replacement, and where the replaced text ends.
+    value: string;
+    end: number;
+    query: string;
+    options: SearchOptions;
+    document: string;
+    loadNonce: number;
+  } | null>(null);
+  // Where the next Replace continues inside the cell it just replaced in, so it
+  // does not match the text it inserted.
+  const replaceCursor = useRef<{
+    row: number;
+    col: number;
+    value: string;
+    offset: number;
     query: string;
     options: SearchOptions;
     document: string;
@@ -321,8 +340,9 @@ export default function App() {
   }, [workspace, sheet.meta, sheet.rows]);
 
   const loadIntoWorkspace = useCallback(
-    (rows: CellValue[][], meta: Partial<SheetMeta>): boolean => {
+    (rows: CellValue[][], loadedMeta: Partial<SheetMeta>): boolean => {
       setLoadNonce((n) => n + 1);
+      const meta = { ...loadedMeta, savedRows: rows, settingsChanged: false };
       if (isBlankStarter()) {
         workspace.replaceActiveContent(rows, meta);
         sheet.loadData(rows, meta);
@@ -364,15 +384,17 @@ export default function App() {
       meta: Partial<SheetMeta>,
       options?: { keepDirty?: boolean },
     ) => {
+      // A download leaves the file as it was; a write puts these rows on disk.
+      const saved = options?.keepDirty ? meta : { ...meta, savedRows, settingsChanged: false };
       if (workspace.getActiveId() === docId) {
         // Edits made while the write was pending are not on disk yet.
         sheet.setMeta(
-          options?.keepDirty ? meta : { ...meta, dirty: !sameRows(rowsRef.current, savedRows) },
+          options?.keepDirty ? saved : { ...saved, dirty: !sameRows(rowsRef.current, savedRows) },
         );
         return;
       }
       workspace.updateDocumentMeta(docId, (doc) =>
-        options?.keepDirty ? meta : { ...meta, dirty: !sameRows(doc.rows, savedRows) },
+        options?.keepDirty ? saved : { ...saved, dirty: !sameRows(doc.rows, savedRows) },
       );
     },
     [sheet, workspace],
@@ -546,21 +568,33 @@ export default function App() {
     colWidths: sheet.colWidths,
     view: currentView,
     dirty: sheet.meta.dirty,
+    // Undo and redo bring back the cut a paste can move, and only that one.
+    cut: sheet.cutMemo(),
   });
   const recordBeforeChange = () => history.record(sheet.rows, selectionState.selection, snapshot());
   const replaceRowsFromHistory = (entry: HistoryEntry) => {
     pendingReplaceNavigation.current = null;
-    const dataChanged = JSON.stringify(entry.rows) !== JSON.stringify(sheet.rows);
-    const nextDirty =
-      !sheet.meta.dirty && dataChanged
-        ? true
-        : entry.dirty !== undefined
-          ? entry.dirty
-          : dataChanged || sheet.meta.dirty;
+    replaceCursor.current = null;
+    const { savedRows, settingsChanged } = sheet.meta;
+    let nextDirty: boolean;
+    if (savedRows) {
+      // Compare with what is on disk: the dirty flag recorded with the entry
+      // predates any later save.
+      nextDirty = !sameRows(entry.rows, savedRows) || Boolean(settingsChanged);
+    } else {
+      const dataChanged = JSON.stringify(entry.rows) !== JSON.stringify(sheet.rows);
+      nextDirty =
+        !sheet.meta.dirty && dataChanged
+          ? true
+          : entry.dirty !== undefined
+            ? entry.dirty
+            : dataChanged || sheet.meta.dirty;
+    }
     sheet.restoreState(
       entry.rows,
       { ...sheet.meta, dirty: nextDirty },
       entry.colWidths ?? sheet.colWidths,
+      entry.cut ?? null,
     );
     if (entry.range) selectionState.selectRange(entry.range);
     else selectionState.setSelection(entry.selection);
@@ -692,7 +726,7 @@ export default function App() {
       : filter.hasFilters
         ? t("filteredEdit")
         : undefined;
-  const clearSelectedCells = (target = actionTarget()) => {
+  const clearSelectedCells = (target = actionTarget(), cut = false) => {
     const reason = contentReason(target);
     if (!guardMenu() || reason) {
       if (reason) showToast(reason);
@@ -700,7 +734,9 @@ export default function App() {
     }
     if (!targetHasContent(sheet.rows, target)) return;
     recordBeforeChange();
-    sheet.clearTargets(target.rows, target.columns);
+    // A cut remembers the rows it empties, so pasting them moves their records.
+    if (cut) sheet.cutTargets(target.rows, target.columns);
+    else sheet.clearTargets(target.rows, target.columns);
   };
   const cutSelection = async (target = actionTarget()) => {
     const reason = contentReason(target);
@@ -715,7 +751,7 @@ export default function App() {
         showToast(t("staleTarget"));
         return;
       }
-      clearSelectedCells(target);
+      clearSelectedCells(target, true);
     }
   };
   // Only the immediate append row/column may expand the model. The distant
@@ -766,20 +802,22 @@ export default function App() {
     setSelectedRows([]);
     setSelectedColumns([]);
   };
-  const pasteClipboard = async (target = actionTarget()) => {
+  // `given` is text a paste event already carried; without it the clipboard
+  // is read as text.
+  const pasteClipboard = async (target = actionTarget(), given?: string) => {
     const reason = pasteReason(target);
     if (!guardMenu() || reason) {
       if (reason) showToast(reason);
       return;
     }
-    if (!navigator.clipboard) {
+    if (given === undefined && !navigator.clipboard) {
       showToast(t("toastClipboardUnavailable"));
       return;
     }
     const id = workspace.activeId,
       rev = revision.current.value;
     try {
-      const text = await navigator.clipboard.readText();
+      const text = given ?? (await navigator.clipboard.readText());
       if (!validSnapshot(id, rev)) {
         showToast(t("staleTarget"));
         return;
@@ -1140,8 +1178,9 @@ export default function App() {
     return true;
   };
   // Resolve the replacement cursor from the refreshed hits, not the old numeric
-  // index while a regex search is still running. A second occurrence in the
-  // same cell stays current; otherwise take the next cell, wrapping at the end.
+  // index while a regex search is still running. A further occurrence in the
+  // same cell, after the replaced text, stays current; otherwise take the next
+  // cell, wrapping at the end.
   useLayoutEffect(() => {
     const pending = pendingReplaceNavigation.current;
     if (!pending) {
@@ -1163,11 +1202,32 @@ export default function App() {
     }
     if (search.pending) return;
     pendingReplaceNavigation.current = null;
+    replaceCursor.current = null;
+    const { from } = pending;
+    const current = sheet.rows[from.row]?.[from.col] ?? "";
+    const matcher = buildMatcher(pending.query, pending.options);
+    let stay = false;
+    if (matcher && current === pending.value && pending.end <= current.length) {
+      matcher.lastIndex = pending.end;
+      stay = matcher.exec(current) !== null;
+    }
     const index = searchHits.findIndex(
-      ({ row, col }) => row > pending.from.row || (row === pending.from.row && col >= pending.from.col),
+      ({ row, col }) => row > from.row || (row === from.row && (stay ? col >= from.col : col > from.col)),
     );
     const nextIndex = index < 0 ? 0 : index;
     const hit = searchHits[nextIndex];
+    if (stay && hit && hit.row === from.row && hit.col === from.col) {
+      replaceCursor.current = {
+        row: from.row,
+        col: from.col,
+        value: current,
+        offset: pending.end,
+        query: pending.query,
+        options: pending.options,
+        document: pending.document,
+        loadNonce: pending.loadNonce,
+      };
+    }
     setActiveSearchIndex(nextIndex);
     if (hit && prepareNavigation(hit.row, hit.col, hit.row, hit.col, false)) {
       selectionState.selectCell(hit.row, hit.col, false);
@@ -1182,6 +1242,7 @@ export default function App() {
     const nextIndex = (activeSearchIndex + direction + searchHits.length) % searchHits.length;
     const hit = searchHits[nextIndex];
     if (!prepareNavigation(hit.row, hit.col)) return;
+    replaceCursor.current = null;
     setActiveSearchIndex(nextIndex);
     setSearchScrollNonce((nonce) => nonce + 1);
     selectionState.selectCell(hit.row, hit.col, false);
@@ -1196,20 +1257,43 @@ export default function App() {
     if (!matcher) {
       return;
     }
-    const singleShot = new RegExp(matcher.source, matcher.flags.replace("g", ""));
     const previous = sheet.rows[hit.row]?.[hit.col] ?? "";
-    const replaced = previous.replace(singleShot, () => replacement);
+    const cursor = replaceCursor.current;
+    const start =
+      cursor &&
+      cursor.row === hit.row &&
+      cursor.col === hit.col &&
+      cursor.value === previous &&
+      cursor.query === query &&
+      cursor.options === searchOptions &&
+      cursor.document === workspace.activeId &&
+      cursor.loadNonce === loadNonce
+        ? cursor.offset
+        : 0;
+    // buildMatcher returns a global matcher, so lastIndex sets where to look.
+    matcher.lastIndex = start;
+    const match = start <= previous.length ? matcher.exec(previous) : null;
+    if (!match) {
+      return;
+    }
+    const replaced =
+      previous.slice(0, match.index) + replacement + previous.slice(match.index + match[0].length);
     if (replaced === previous) {
       return;
     }
+    // After an empty match, step one character on so it is not matched again.
+    const end = match.index + replacement.length + (match[0].length === 0 ? 1 : 0);
     if (!prepareNavigation(hit.row, hit.col, hit.row, hit.col, false)) {
       return;
     }
     recordBeforeChange();
     const next = cloneRows(sheet.rows);
     next[hit.row][hit.col] = replaced;
+    replaceCursor.current = null;
     pendingReplaceNavigation.current = {
       from: hit,
+      value: replaced,
+      end,
       query,
       options: searchOptions,
       document: workspace.activeId,
@@ -1219,41 +1303,101 @@ export default function App() {
     sheet.replaceRows(next, true, false);
   };
 
+  const applyReplaceResult = (result: ReplaceResult) => {
+    if (result.count === 0) {
+      showToast(t("toastSearchDone", { count: 0 }));
+      return;
+    }
+    recordBeforeChange();
+    const next = cloneRows(sheet.rows);
+    for (const [row, col, value] of result.changes) {
+      next[row]![col] = value;
+    }
+    sheet.replaceRows(next, true, false);
+    showToast(t("toastSearchDone", { count: result.count }));
+  };
+  // Which Replace all press is the newest in each tab: a result of an older
+  // press that a newer one in the same tab overtook is dropped without a word,
+  // so the newer press is the only one the user hears about. A press in another
+  // tab does not overtake it: that result gets the "sheet changed" notice below.
+  const replaceAllPresses = useRef(0);
+  const newestReplaceAll = useRef(new Map<string, number>());
+  // Called with the latest render's state when a worker replace finishes.
+  const finishReplaceAll = useRef<
+    (
+      press: number,
+      documentId: string,
+      startRevision: number,
+      request: ReplaceAllRequest,
+      outcome: ReplaceOutcome,
+    ) => void
+  >(() => undefined);
+  finishReplaceAll.current = (press, documentId, startRevision, request, outcome) => {
+    if (press !== newestReplaceAll.current.get(documentId)) {
+      return;
+    }
+    newestReplaceAll.current.delete(documentId);
+    if (outcome.kind === "timeout") {
+      showToast(t("toastSearchTooSlow"));
+      return;
+    }
+    // The result is for the rows the worker read; drop it if the sheet changed,
+    // and say so: otherwise Replace all looks like it did nothing.
+    if (revision.current.value !== startRevision) {
+      showToast(t("toastReplaceStale"));
+      return;
+    }
+    const result =
+      outcome.kind === "done"
+        ? outcome.result
+        : replaceInRows(
+            request.rows,
+            request.query,
+            request.options,
+            request.replacement,
+            request.hiddenRows,
+            request.hiddenColumns,
+          );
+    if (result) {
+      applyReplaceResult(result);
+    }
+  };
+
   const replaceAll = () => {
     if (filter.hasFilters) {
       showToast(t("filteredEdit"));
       return;
     }
-    // A pattern that was too slow to search would freeze the window here.
-    const matcher = search.timedOut || search.pending ? null : buildMatcher(query, searchOptions);
-    if (!matcher) {
+    if (search.timedOut || search.pending || !buildMatcher(query, searchOptions)) {
       if (search.timedOut) {
         showToast(t("toastSearchTooSlow"));
       }
       return;
     }
-    const hiddenRowSet = new Set(view.hiddenRows);
-    const hiddenColSet = new Set(view.hiddenColumns);
-    let count = 0;
-    const next = sheet.rows.map((row, rowIndex) =>
-      hiddenRowSet.has(rowIndex)
-        ? [...row]
-        : row.map((cell, colIndex) =>
-            hiddenColSet.has(colIndex)
-              ? cell
-              : cell.replace(matcher, () => {
-                  count += 1;
-                  return replacement;
-                }),
-          ),
-    );
-    if (count === 0) {
-      showToast(t("toastSearchDone", { count }));
+    const request: ReplaceAllRequest = {
+      rows: sheet.rows,
+      query,
+      options: searchOptions,
+      replacement,
+      hiddenRows: view.hiddenRows,
+      hiddenColumns: view.hiddenColumns,
+    };
+    const press = ++replaceAllPresses.current;
+    const documentId = revision.current.id;
+    newestReplaceAll.current.set(documentId, press);
+    if (!searchOptions.regex) {
+      // Plain text matching is linear; replace at once.
+      finishReplaceAll.current(press, documentId, revision.current.value, request, {
+        kind: "unavailable",
+      });
       return;
     }
-    recordBeforeChange();
-    sheet.replaceRows(next, true, false);
-    showToast(t("toastSearchDone", { count }));
+    // A regular expression runs in a worker with the search's time limit: a
+    // search that stopped at its hit limit did not try the pattern on every cell.
+    const startRevision = revision.current.value;
+    void replaceOffThread(request, SEARCH_TIMEOUT_MS).then((outcome) =>
+      finishReplaceAll.current(press, documentId, startRevision, request, outcome),
+    );
   };
 
   const handleJump = (ref: ReturnType<typeof parseCellRef>) => {
@@ -1666,21 +1810,22 @@ export default function App() {
               recordBeforeChange();
               const next = cloneRows(sheet.rows);
               while (next.length < maxRow) {
-                next.push(Array.from({ length: maxCol }, () => ""));
+                next.push([]);
               }
-              for (const row of next) {
-                while (row.length < maxCol) {
+              // Widen only the rows the fill writes to, as ensureSize does for
+              // edits: short rows of a ragged CSV keep their length.
+              for (const update of updates) {
+                const row = next[update.row]!;
+                while (row.length < update.col) {
                   row.push("");
                 }
-              }
-              for (const update of updates) {
-                next[update.row]![update.col] = update.value;
+                row[update.col] = update.value;
               }
               sheet.replaceRows(next, true, false);
             }}
             onCut={() => void cutSelection()}
             onCopy={() => void copySelection()}
-            onPaste={() => void pasteClipboard()}
+            onPaste={(text) => void pasteClipboard(undefined, text)}
             onClear={() => clearSelectedCells()}
             onOpenContextMenu={openContextMenu}
             onHeaderMenuClick={(col, bounds) => {
@@ -1745,12 +1890,18 @@ export default function App() {
         omitEmptyCells={sheet.meta.omitEmptyCells}
         theme={settings.theme}
         useHeaderRow={settings.useHeaderRow}
-        onEncodingChange={(encoding) => sheet.setMeta({ encoding, dirty: true })}
-        onNewlineChange={(newline) => sheet.setMeta({ newline, dirty: true })}
+        onEncodingChange={(encoding) =>
+          sheet.setMeta({ encoding, dirty: true, settingsChanged: true })
+        }
+        onNewlineChange={(newline) => sheet.setMeta({ newline, dirty: true, settingsChanged: true })}
         onZebraChange={(zebra) => updateSettings({ zebra })}
         onHeaderHighlightChange={(headerHighlight) => updateSettings({ headerHighlight })}
-        onCsvFormulaGuardChange={(value) => sheet.setMeta({ csvFormulaGuard: value, dirty: true })}
-        onOmitEmptyCellsChange={(value) => sheet.setMeta({ omitEmptyCells: value, dirty: true })}
+        onCsvFormulaGuardChange={(value) =>
+          sheet.setMeta({ csvFormulaGuard: value, dirty: true, settingsChanged: true })
+        }
+        onOmitEmptyCellsChange={(value) =>
+          sheet.setMeta({ omitEmptyCells: value, dirty: true, settingsChanged: true })
+        }
         onThemeChange={(theme) => updateSettings({ theme })}
         onUseHeaderRowChange={(useHeaderRow) => updateSettings({ useHeaderRow })}
         onReopenWithEncoding={

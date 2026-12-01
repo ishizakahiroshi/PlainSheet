@@ -43,6 +43,11 @@ export type SheetMeta = {
   // Desktop: the file's modification time and size when it was read or last
   // saved, to notice changes made by other apps.
   fileStamp?: FileStamp;
+  // The rows as last read from or written to the file, so undo and redo can
+  // tell whether the sheet matches the file. Not set for a sheet never saved.
+  savedRows?: CellValue[][];
+  // A save setting (encoding, newline, ...) changed since the last save.
+  settingsChanged?: boolean;
 };
 
 export type FileStamp = {
@@ -68,6 +73,9 @@ export type StructuredSource = {
   kinds: Record<string, ValueKind[]>;
   // YAML only: the original document, edited in place on save.
   text?: string;
+  // The id (lib/rowIdentity) of the sheet row each record was read into or
+  // written from, so a save finds a row's record wherever the row moved.
+  rowIds?: number[];
 };
 
 export type MarkdownAlignment = "none" | "left" | "center" | "right";
@@ -92,7 +100,21 @@ export type HistoryEntry = {
   colWidths?: ColumnWidthMap;
   view?: SheetView;
   dirty?: boolean;
+  // The rows the last cut emptied, as they were at this point of the history,
+  // so undo and redo bring back the cut that a paste can move (see useSheet).
+  cut?: CutMemo | null;
 };
+
+// A whole row of a JSON / YAML sheet that was cut: which line it was (its
+// identity), what it showed, and which line of the cut grid it is. Never
+// changed once made, so history entries can share it.
+export type CutRow = {
+  readonly gridRow: number;
+  readonly id: number;
+  readonly row: readonly CellValue[];
+  readonly cells: readonly CellValue[];
+};
+export type CutMemo = readonly CutRow[];
 
 export type SheetView = {
   hiddenRows: number[];

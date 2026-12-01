@@ -4,6 +4,39 @@ All notable changes to PlainSheet are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-01
+
+### Changed
+
+- Pasting into the grid reads the clipboard as plain text by every route
+  (Ctrl+V, Shift+Insert and the browser's paste command).
+- Cutting whole rows in a JSON / YAML sheet and pasting them elsewhere moves
+  their comments, quoting and value types with them.
+
+### Fixed
+
+- Desktop: a save that fails while writing (full disk, lost network drive)
+  leaves the original file untouched and reports the error.
+- Desktop: saving keeps the file's permissions (Unix) and its access list and
+  named streams (Windows), and works for long file names and long paths.
+- Undo and redo past a save keep the unsaved mark correct, so closing the
+  sheet asks when it differs from the file.
+- Formula bar: clicking another cell while editing no longer carries the old
+  text into that cell.
+- Markdown: backslashes in table cells (Windows paths, patterns) are kept.
+- JSON / YAML: sorted, moved, inserted and deleted rows keep their own types,
+  keys and comments; keys keep their spaces; numbers stay as written.
+- Regular-expression Replace all runs in the background with the search time
+  limit, and says so when its result was dropped because the sheet changed.
+- Replace moves past the text it just inserted.
+- Fill handle: long numbers are copied instead of being changed, and short rows
+  that were not filled are left as they are.
+- Opening several files opens all of them.
+- Pasting a single value that ends with a line break stays in one cell.
+- CSV: with the formula-injection guard on, cells holding any common delimiter
+  are quoted.
+- Web: a UTF-8 BOM is kept when saving.
+
 ## [0.1.3] - 2026-11-28
 
 ### Fixed

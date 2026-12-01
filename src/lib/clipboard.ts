@@ -38,7 +38,10 @@ export function parseClipboardText(text: string): CellValue[][] {
   if (text.length === 0) return [[""]];
   // parseCsv already handles external CR/LF terminators while preserving quoted newlines.
   // Keep legacy multi-line CSV import, but never reinterpret commas in a single raw cell.
-  if (!text.includes("\t") && !/[\r\n]/.test(text) && !text.startsWith('"')) return [[text]];
+  // Spreadsheets end a one-cell copy with a line break; that alone does not
+  // make the text a multi-line CSV.
+  const body = text.replace(/(\r\n|\n|\r)$/, "");
+  if (!body.includes("\t") && !/[\r\n]/.test(body) && !body.startsWith('"')) return [[body]];
   const delimiter = text.includes("\t") ? "\t" : ",";
   return parseCsv(text, delimiter);
 }

@@ -109,6 +109,19 @@ describe("serializeCsv", () => {
     expect(serializeCsv([["=SUM(A1)"]], ",", "LF")).toBe("=SUM(A1)");
   });
 
+  it("quotes cells holding another delimiter when the guard is on", () => {
+    // A spreadsheet that splits on a different delimiter must not see a
+    // field starting with the formula character after the split.
+    expect(serializeCsv([["name", "x,=1+1", "y|=2", "z\t=3"]], ";", "LF", true)).toBe(
+      'name;"x,=1+1";"y|=2";"z\t=3"',
+    );
+    expect(serializeCsv([["name", "x;=1+1"]], ",", "LF", true)).toBe('name,"x;=1+1"');
+  });
+
+  it("leaves other delimiters unquoted when the guard is off", () => {
+    expect(serializeCsv([["x,=1+1", "y|z"]], ";", "LF")).toBe("x,=1+1;y|z");
+  });
+
   it("guards cells whose formula trigger sits behind invisibles or a BOM", () => {
     const bom = "﻿";
     const bomEq = `${bom}=cmd|'/c calc'!A1`;

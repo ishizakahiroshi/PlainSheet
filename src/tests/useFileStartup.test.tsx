@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetMeta } from "../types/sheet";
 
@@ -112,5 +112,44 @@ describe("opening the file the app was started with", () => {
     expect(loadData).not.toHaveBeenCalled();
     listeners.get("plainsheet://open-file")?.();
     await waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
+  });
+
+  it("still reads the rest of a multi-file open when another file arrives meanwhile", async () => {
+    const big = "C:\\work\\big.csv";
+    const second = "C:\\work\\second.csv";
+    const other = "C:\\work\\other.csv";
+    const queue: string[][] = [[big, second], [other]];
+    let releaseBig: () => void = () => undefined;
+    const bigRead = new Promise<void>((resolve) => {
+      releaseBig = resolve;
+    });
+    invoke.mockImplementation(async (command: string, args: { path?: string } = {}) => {
+      if (command === "take_pending_files") return queue.shift() ?? [];
+      if (command === "read_file") {
+        if (args.path === big) await bigRead;
+        return { content: "a,b\n1,2\n", encoding: "utf-8" };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+    const loadData = vi.fn();
+    renderHook(() =>
+      useFile({
+        loadData,
+        completeSave: vi.fn(),
+        getRows: () => [],
+        getMeta: () => ({ dirty: false }) as SheetMeta,
+        onToast: vi.fn(),
+        confirmDiscard: () => true,
+      }),
+    );
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("read_file", { path: big }));
+    await waitFor(() => expect(listeners.has("plainsheet://open-file")).toBe(true));
+    // A second launch hands over another file while the first one still loads.
+    listeners.get("plainsheet://open-file")?.();
+    await waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
+    await act(async () => releaseBig());
+    await waitFor(() => expect(loadData).toHaveBeenCalledTimes(3));
+    const opened = loadData.mock.calls.map(([, meta]) => (meta as SheetMeta).filePath);
+    expect([...opened].sort()).toEqual([big, other, second].sort());
   });
 });

@@ -1,4 +1,5 @@
 import type { CellValue } from "../types/sheet";
+import { copyRow } from "./rowIdentity";
 
 export type SortDirection = "asc" | "desc";
 
@@ -17,11 +18,11 @@ export function sortRows(
   options: SortOptions = {},
 ): CellValue[][] {
   if (rows.length === 0 || colIndex < 0) {
-    return rows.map((row) => [...row]);
+    return rows.map(copyRow);
   }
 
   const headerRow = options.headerRow === true;
-  const header = headerRow && rows.length > 0 ? [...rows[0]!] : null;
+  const header = headerRow && rows.length > 0 ? copyRow(rows[0]!) : null;
   const body = headerRow ? rows.slice(1) : rows.slice();
   if (body.length === 0) {
     return header ? [header] : [];
@@ -36,7 +37,7 @@ export function sortRows(
   const dir = direction === "asc" ? 1 : -1;
 
   const sorted = body
-    .map((row, index) => ({ row: [...row], index }))
+    .map((row, index) => ({ row: copyRow(row), index }))
     .sort((a, b) => {
       const aRaw = (a.row[colIndex] ?? "").trim();
       const bRaw = (b.row[colIndex] ?? "").trim();

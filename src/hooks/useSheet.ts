@@ -1,13 +1,17 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { calculateColumnWidths } from "../lib/columnWidth";
-import type { CellValue, ColumnWidthMap, Range, SheetMeta } from "../types/sheet";
+import type { CellValue, ColumnWidthMap, CutMemo, CutRow, Range, SheetMeta } from "../types/sheet";
 import { DEFAULT_META, MAX_GRID_COLS, MAX_GRID_ROWS } from "../types/sheet";
 import { normalizeRange } from "../lib/clipboard";
+import { copyRow, giveRowId, keepRowId, knownRowId, renewRowId } from "../lib/rowIdentity";
 
 export function useSheet() {
   const [rows, setRowsState] = useState<CellValue[][]>([]);
   const [meta, setMetaState] = useState<SheetMeta>(DEFAULT_META);
   const [colWidths, setColWidths] = useState<ColumnWidthMap>({});
+  // The rows the last cut emptied. It belongs to the sheet as it is now: undo
+  // and redo put back the memo recorded with the state they restore.
+  const lastCut = useRef<CutMemo | null>(null);
 
   const columnCount = useMemo(() => getColumnCount(rows), [rows]);
 
@@ -24,6 +28,7 @@ export function useSheet() {
 
   function loadData(nextRows: CellValue[][], nextMeta: Partial<SheetMeta>): void {
     const cloned = cloneRows(nextRows);
+    lastCut.current = null;
     setRowsState(cloned);
     setMetaState({ ...DEFAULT_META, ...nextMeta, dirty: false });
     setColWidths(calculateColumnWidths(cloned));
@@ -99,7 +104,7 @@ export function useSheet() {
     const target = Math.max(0, Math.min(index, Math.max(columnCount, 1)));
     const baseRows = rows.length > 0 ? rows : [[""]];
     const next = baseRows.map((row) => {
-      const copy = [...row];
+      const copy = copyRow(row);
       while (copy.length < target) {
         copy.push("");
       }
@@ -126,7 +131,12 @@ export function useSheet() {
     if (unique.size === 0) {
       return;
     }
-    const next = rows.map((row) => row.filter((_, colIndex) => !unique.has(colIndex)));
+    const next = rows.map((row) =>
+      keepRowId(
+        row,
+        row.filter((_, colIndex) => !unique.has(colIndex)),
+      ),
+    );
     // Drop widths for deleted columns and shift remaining ones so resize history
     // does not stick to the wrong column after a multi-delete.
     setColWidths((current) => {
@@ -148,7 +158,7 @@ export function useSheet() {
       return remapped;
     });
     setRows(
-      next.map((row) => (row.length ? row : [""])),
+      next.map((row) => (row.length ? row : keepRowId(row, [""]))),
       true,
     );
   }
@@ -157,11 +167,15 @@ export function useSheet() {
     deleteColumns([index]);
   }
 
+  // A restored state (undo, redo, another tab) gets the cut memo recorded with
+  // it, or none: a cut that was undone must not turn a later paste into a move.
   function restoreState(
     nextRows: CellValue[][],
     nextMeta: SheetMeta,
     nextColWidths: ColumnWidthMap,
+    cut: CutMemo | null = null,
   ): void {
+    lastCut.current = cut && cut.length > 0 ? cut : null;
     setRowsState(cloneRows(nextRows));
     setMetaState({ ...nextMeta });
     setColWidths({ ...nextColWidths });
@@ -212,6 +226,7 @@ export function useSheet() {
         next[startRow + rowOffset][startCol + colOffset] = grid[rowOffset][colOffset];
       }
     }
+    carryCutRows(next, startRow, grid);
     replaceRows(next, true, false);
     return {
       startRow,
@@ -234,17 +249,69 @@ export function useSheet() {
     if (changed) setRows(next);
   }
 
+  // A cut is a clear that remembers the whole rows it emptied, so a paste of
+  // the same cells can take each row's file record with it (see carryCutRows).
+  // A row cut only in part keeps its record: it is the same line, edited.
+  function cutTargets(rowIndexes: number[], columns: number[]): void {
+    const cutColumns = new Set(columns);
+    const cut: CutRow[] = [];
+    rowIndexes.forEach((rowIndex, gridRow) => {
+      const row = rows[rowIndex];
+      const id = row ? knownRowId(row) : undefined;
+      if (!row || id === undefined || row.every((cell) => cell === "")) return;
+      if (row.some((cell, colIndex) => cell !== "" && !cutColumns.has(colIndex))) return;
+      cut.push({ gridRow, id, row: [...row], cells: columns.map((c) => row[c] ?? "") });
+    });
+    lastCut.current = cut.length > 0 ? cut : null;
+    clearTargets(rowIndexes, columns);
+  }
+
+  // When a paste puts the cut cells back as whole rows, each pasted row becomes
+  // the line that was cut (it takes the identity, and so the file record), and
+  // the line it was cut from becomes a new row. Nothing moves when the pasted
+  // cells are not the cut cells (the clipboard was changed outside the app),
+  // when the cut line shows its cells again, after the cut was undone (the
+  // restored state has no memo: a paste is a copy), or after one paste has
+  // moved the rows (undoing that paste brings the memo back).
+  function carryCutRows(next: CellValue[][], startRow: number, grid: CellValue[][]): void {
+    const cut = lastCut.current;
+    if (!cut) return;
+    const lineOf = new Map<number, number>();
+    next.forEach((row, index) => {
+      const id = knownRowId(row);
+      if (id !== undefined && !lineOf.has(id)) lineOf.set(id, index);
+    });
+    const moves: { from: number; to: number; id: number }[] = [];
+    for (const entry of cut) {
+      const from = lineOf.get(entry.id);
+      const to = startRow + entry.gridRow;
+      const pasted = grid[entry.gridRow];
+      if (from === undefined || !pasted || to >= next.length) continue;
+      if (!sameCells(pasted, entry.cells) || !sameCells(next[to]!, entry.row)) continue;
+      if (sameCells(next[from]!, entry.row)) continue;
+      moves.push({ from, to, id: entry.id });
+    }
+    if (moves.length === 0) return;
+    const pastedLines = new Set(moves.map((move) => move.to));
+    for (const move of moves) {
+      if (!pastedLines.has(move.from)) renewRowId(next[move.from]!);
+    }
+    for (const move of moves) giveRowId(next[move.to]!, move.id);
+    lastCut.current = null;
+  }
+
   function duplicateTargets(axis: "row" | "column", indexes: number[]): void {
     if (!indexes.length) return;
     const anchor = indexes[indexes.length - 1]! + 1;
     if (axis === "row") {
       const next = cloneRows(rows);
+      // The copies are new lines of the sheet, not the rows they copy.
       next.splice(anchor, 0, ...indexes.map((i) => [...rows[i]!]));
       setRows(next);
     } else {
       setRows(
         rows.map((row) => {
-          const next = [...row];
+          const next = copyRow(row);
           while (next.length < anchor) next.push("");
           next.splice(anchor, 0, ...indexes.map((i) => row[i] ?? ""));
           return next;
@@ -270,9 +337,16 @@ export function useSheet() {
     const order = Array.from({ length: size }, (_, i) => i);
     const block = order.splice(first, indexes.length);
     order.splice(first + delta, 0, ...block);
-    if (axis === "row") setRows(order.map((i) => [...rows[i]!]));
+    if (axis === "row") setRows(order.map((i) => copyRow(rows[i]!)));
     else {
-      setRows(rows.map((row) => order.map((i) => row[i] ?? "")));
+      setRows(
+        rows.map((row) =>
+          keepRowId(
+            row,
+            order.map((i) => row[i] ?? ""),
+          ),
+        ),
+      );
       const widths: ColumnWidthMap = { ...colWidths };
       order.forEach((old, index) => {
         delete widths[index];
@@ -328,15 +402,19 @@ export function useSheet() {
     autoFitColumn,
     setColumnWidth,
     restoreState,
+    cutMemo: () => lastCut.current,
     setColWidths,
     clearTargets,
+    cutTargets,
     duplicateTargets,
     moveTargets,
   };
 }
 
+// Copies keep each row's identity (see lib/rowIdentity), so a JSON / YAML save
+// still knows which record of the file a row came from.
 export function cloneRows(rows: readonly (readonly CellValue[])[]): CellValue[][] {
-  return rows.map((row) => [...row]);
+  return rows.map(copyRow);
 }
 
 export function sameRows(
@@ -353,6 +431,15 @@ export function sameRows(
     const other = b[rowIndex]!;
     return row.length === other.length && row.every((cell, colIndex) => cell === other[colIndex]);
   });
+}
+
+// The same cells, ignoring empty cells at the end of either row.
+function sameCells(a: readonly CellValue[], b: readonly CellValue[]): boolean {
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    if ((a[index] ?? "") !== (b[index] ?? "")) return false;
+  }
+  return true;
 }
 
 export function getColumnCount(rows: readonly (readonly CellValue[])[]): number {
