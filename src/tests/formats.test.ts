@@ -111,6 +111,31 @@ describe("table formats", () => {
     expect(parseTableText(md, "markdown", ",")).toEqual(rows);
   });
 
+  it("keeps backslashes that are not escapes written by the serializer", () => {
+    const md = [
+      "| path | pattern | note |",
+      "| --- | --- | --- |",
+      "| D:\\data\\sample | \\d+ | \\*plain\\* |",
+      "| a\\_b | x \\| y | ends with \\|",
+    ].join("\n");
+    const rows = parseTableText(md, "markdown", ",");
+    expect(rows).toEqual([
+      ["path", "pattern", "note"],
+      ["D:\\data\\sample", "\\d+", "\\*plain\\*"],
+      ["a\\_b", "x | y", "ends with |"],
+    ]);
+    // Saving and reopening keeps every cell.
+    const saved = serializeTableText(rows, "markdown", ",", "LF");
+    expect(parseTableText(saved, "markdown", ",")).toEqual(rows);
+  });
+
+  it("still reads the escapes the serializer writes", () => {
+    const rows = [["a"], ["back\\slash | pipe <br> tag"]];
+    const md = serializeTableText(rows, "markdown", ",", "LF");
+    expect(md).toContain("back\\\\slash \\| pipe \\<br> tag");
+    expect(parseTableText(md, "markdown", ",")).toEqual(rows);
+  });
+
   it("honors CRLF when serializing Markdown and YAML", () => {
     const rows = [["name"], ["Taro"]];
     expect(serializeTableText(rows, "markdown", ",", "CRLF")).toContain("\r\n");

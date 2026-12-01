@@ -79,7 +79,7 @@ export function serializeTableText(
   const source = structured?.format === format ? structured : undefined;
   if (format === "json") {
     const json = source
-      ? serializeJsonTable(rows, objectKeys(rows), source, omitEmptyCells)
+      ? serializeJsonTable(rows, objectKeys(rows, source), source, omitEmptyCells)
       : JSON.stringify(rowsToObjects(rows, omitEmptyCells), null, 2);
     // JSON.stringify always emits LF; rewrite every break when the sheet asks for CRLF
     // (YAML path already does a full replace).
@@ -87,7 +87,7 @@ export function serializeTableText(
   }
   if (format === "yaml") {
     const yaml =
-      (source && serializeYamlTable(rows, objectKeys(rows), source, omitEmptyCells)) ??
+      (source && serializeYamlTable(rows, objectKeys(rows, source), source, omitEmptyCells)) ??
       stringifyYaml(rowsToObjects(rows, omitEmptyCells));
     return newline === "CRLF" ? yaml.replace(/\r?\n/g, "\r\n") : yaml.replace(/\r\n/g, "\n");
   }
@@ -100,9 +100,16 @@ export function serializeTableText(
 }
 
 // The object keys a sheet writes: its header row, widened to the widest row.
-function objectKeys(rows: readonly (readonly CellValue[])[]): string[] {
+// A header that is a key of the file it was read from stays exactly as written.
+function objectKeys(
+  rows: readonly (readonly CellValue[])[],
+  source?: StructuredSource,
+): string[] {
   const maxCols = rows.reduce((max, row) => Math.max(max, row.length), 0);
-  return uniqueHeaders(Array.from({ length: maxCols }, (_, index) => rows[0]?.[index] ?? ""));
+  return uniqueHeaders(
+    Array.from({ length: maxCols }, (_, index) => rows[0]?.[index] ?? ""),
+    source ? (header) => Object.hasOwn(source.kinds, header) : undefined,
+  );
 }
 
 function rowsToObjects(
@@ -132,12 +139,19 @@ function rowsToObjects(
 // with column_N and give any remaining duplicate a numeric suffix. Without
 // this, same-named columns collapse to one key and silently drop data when a
 // sheet is exported to JSON/YAML.
-function uniqueHeaders(headerRow: readonly CellValue[]): string[] {
-  const reserved = new Set(headerRow.map((header) => header.trim()).filter(Boolean));
+// Keys the file already had (isFileKey) keep their spaces, and an empty one
+// stays empty; other headers are trimmed.
+function uniqueHeaders(
+  headerRow: readonly CellValue[],
+  isFileKey?: (header: string) => boolean,
+): string[] {
+  const names = headerRow.map((header) => (isFileKey?.(header) ? header : header.trim()));
+  const usable = (name: string, index: number) => name !== "" || isFileKey?.(headerRow[index]!) === true;
+  const reserved = new Set(names.filter(usable));
   const used = new Set<string>();
-  return headerRow.map((header, index) => {
-    const trimmed = header.trim();
-    if (trimmed !== "" && !used.has(trimmed)) {
+  return headerRow.map((_header, index) => {
+    const trimmed = names[index]!;
+    if (usable(trimmed, index) && !used.has(trimmed)) {
       used.add(trimmed);
       return trimmed;
     }
@@ -295,14 +309,30 @@ function serializeMarkdownTable(
 const BR_MARKER = /^<br\s*\/?>/i;
 
 function splitMarkdownRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  let trimmed = line.trim().replace(/^\|/, "");
+  // Drop the closing pipe, unless an odd run of backslashes escapes it.
+  if (trimmed.endsWith("|")) {
+    let backslashes = 0;
+    while (trimmed[trimmed.length - 2 - backslashes] === "\\") {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) {
+      trimmed = trimmed.slice(0, -1);
+    }
+  }
   const cells: string[] = [];
   let cell = "";
   let escaped = false;
   for (let index = 0; index < trimmed.length; index += 1) {
     const char = trimmed[index];
     if (escaped) {
-      cell += char;
+      // escapeMarkdownCell writes only \\, \| and \<br>. Any other backslash
+      // belongs to the cell (D:\data, \d+, \*) and is kept.
+      if (char === "\\" || char === "|" || (char === "<" && BR_MARKER.test(trimmed.slice(index)))) {
+        cell += char;
+      } else {
+        cell += "\\" + char;
+      }
       escaped = false;
     } else if (char === "\\") {
       escaped = true;
@@ -323,6 +353,9 @@ function splitMarkdownRow(line: string): string[] {
     } else {
       cell += char;
     }
+  }
+  if (escaped) {
+    cell += "\\";
   }
   cells.push(stripSerializerPadding(cell));
   return cells;

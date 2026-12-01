@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 // @ts-expect-error plain .mjs release scripts have no type declarations
 import { ROOT_PACKAGE, TARGETS, releaseVersion } from "../../scripts/release/npm-targets.mjs";
 // @ts-expect-error plain .mjs release scripts have no type declarations
@@ -91,6 +92,24 @@ describe("npm packaging", () => {
     for (const target of targets) {
       expect(workflow).toContain(`--pattern ${target.asset}`);
     }
+  });
+
+  it("npm job runs in the npm-publish environment and checks out the release tag", () => {
+    const workflow = parseYaml(
+      readFileSync(join(repoRoot, ".github", "workflows", "tauri-release.yml"), "utf8"),
+    );
+    const npm = workflow.jobs.npm;
+    // The environment's branch policy (v* tags and main) is what keeps the
+    // OIDC publish credential away from other branches.
+    const environment =
+      typeof npm.environment === "string" ? npm.environment : npm.environment?.name;
+    expect(environment).toBe("npm-publish");
+    const checkouts = npm.steps.filter((step: { uses?: string }) =>
+      step.uses?.startsWith("actions/checkout@"),
+    );
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0].with.ref).toBe("refs/tags/${{ env.RELEASE_TAG }}");
+    expect(checkouts[0].with["persist-credentials"]).toBe(false);
   });
 });
 

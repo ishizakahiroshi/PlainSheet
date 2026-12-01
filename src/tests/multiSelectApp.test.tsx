@@ -10,8 +10,8 @@ import {
 import App from "../App";
 import { parseCsv, serializeCsv } from "../lib/csv";
 import { setLocale } from "../lib/i18n";
-import { findSearchHits } from "../lib/search";
-import type { SearchRequest } from "../lib/search.worker";
+import { findSearchHits, replaceInRows } from "../lib/search";
+import type { ReplaceRequest, SearchRequest } from "../lib/search.worker";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "../lib/settings";
 import type { CellValue } from "../types/sheet";
 
@@ -824,6 +824,45 @@ describe("consolidated review regressions: source targets and persisted shape", 
     expect(document.title.startsWith("●")).toBe(false);
     expect(navigator.clipboard.readText).not.toHaveBeenCalled();
   });
+  it("pastes as text only through Shift+Insert and the browser's paste command (U4-S1)", async () => {
+    await start();
+    // The grid's own paste reads the clipboard's HTML: it must stay off.
+    expect(grid().keybindings?.paste).toBe(false);
+    rectangle(0, 0);
+    vi.mocked(navigator.clipboard.readText).mockResolvedValueOnce("menu");
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    await act(async () => {
+      screen.getByTestId("canvas-boundary").dispatchEvent(pasteEvent);
+    });
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(cell(0, 0)).toBe("menu");
+    rectangle(1, 0);
+    vi.mocked(navigator.clipboard.readText).mockResolvedValueOnce("insert");
+    await act(async () =>
+      fireEvent.keyDown(screen.getByTestId("canvas-boundary"), { key: "Insert", shiftKey: true }),
+    );
+    expect(cell(1, 0)).toBe("insert");
+    expect(navigator.clipboard.readText).toHaveBeenCalledTimes(2);
+  });
+  it("takes the browser's paste command text from the paste event, never its HTML (U4-S1)", async () => {
+    await start();
+    rectangle(0, 0);
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    const getData = vi.fn((type: string) =>
+      type === "text/plain" ? "plain\tnext" : "<b>synthetic</b>",
+    );
+    Object.defineProperty(pasteEvent, "clipboardData", { value: { getData } });
+    await act(async () => {
+      screen.getByTestId("canvas-boundary").dispatchEvent(pasteEvent);
+    });
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(cell(0, 0)).toBe("plain");
+    expect(cell(1, 0)).toBe("next");
+    expect(getData).toHaveBeenCalledWith("text/plain");
+    expect(getData).not.toHaveBeenCalledWith("text/html");
+    // The event already holds the text: no clipboard permission is asked for.
+    expect(navigator.clipboard.readText).not.toHaveBeenCalled();
+  });
   it("preserves all-empty clipboard dimensions, raw values and real CSV/TSV reopen shapes", async () => {
     await start([[""]]);
     rectangle(0, 0);
@@ -1065,6 +1104,30 @@ describe("replace the current search hit", () => {
     expect(data(3, 3)).toEqual(original);
   });
 
+  it("moves past its own text when the replacement contains the search word", async () => {
+    await start([
+      ["A1", "B1", "C1"],
+      ["A2", "B2", "foo foo"],
+      ["A3", "B3", "foo"],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const searchControls = within(screen.getByRole("complementary", { name: "Search" }));
+    fireEvent.change(searchControls.getByRole("textbox", { name: "Find" }), { target: { value: "foo" } });
+    fireEvent.change(searchControls.getByRole("textbox", { name: "Replace" }), {
+      target: { value: "foobar" },
+    });
+    const replace = searchControls.getByRole("button", { name: "Replace" });
+    fireEvent.click(replace);
+    expect(cell(2, 1)).toBe("foobar foo");
+    expect(grid().gridSelection?.current?.cell).toEqual([2, 1]);
+    fireEvent.click(replace);
+    expect(cell(2, 1)).toBe("foobar foobar");
+    expect(grid().gridSelection?.current?.cell).toEqual([2, 2]);
+    fireEvent.click(replace);
+    expect(cell(2, 2)).toBe("foobar");
+    expect(cell(2, 1)).toBe("foobar foobar");
+  });
+
   it("waits for fresh regex hits rather than replacing against an old worker result", async () => {
     const requests: SearchRequest[] = [];
     const workers: SearchWorker[] = [];
@@ -1106,6 +1169,156 @@ describe("replace the current search hit", () => {
       await finishSearch(2);
       expect(grid().gridSelection?.current?.cell).toEqual([2, 1]);
       expect(screen.getByDisplayValue("C2")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("replace all with a regular expression (U3-S1, U3-B5)", () => {
+  type Message = SearchRequest | ReplaceRequest;
+  class FakeWorker {
+    static all: FakeWorker[] = [];
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onerror: (() => void) | null = null;
+    messages: Message[] = [];
+    terminated = false;
+    constructor() {
+      FakeWorker.all.push(this);
+    }
+    postMessage(message: Message) {
+      this.messages.push(message);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  const isReplace = (message: Message): message is ReplaceRequest => "type" in message;
+  const answer = async (worker: FakeWorker, message: Message) => {
+    if (isReplace(message)) {
+      const { rows, query, options, replacement, hiddenRows, hiddenColumns } = message;
+      const result = replaceInRows(rows, query, options, replacement, hiddenRows, hiddenColumns);
+      await act(async () => worker.onmessage?.({ data: { result } } as MessageEvent));
+      return;
+    }
+    const { id, rows, query, options, allowedRows } = message;
+    const hits = findSearchHits(rows, query, options, allowedRows ? new Set(allowedRows) : null);
+    await act(async () => worker.onmessage?.({ data: { id, hits } } as MessageEvent));
+  };
+  const replacers = () =>
+    FakeWorker.all.filter((worker) => worker.messages.some((message) => isReplace(message)));
+  const openRegexSearch = async (query: string, replacement: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const controls = within(screen.getByRole("complementary", { name: "Search" }));
+    fireEvent.click(controls.getByRole("checkbox", { name: "Regex" }));
+    fireEvent.change(controls.getByRole("textbox", { name: "Find" }), { target: { value: query } });
+    fireEvent.change(controls.getByRole("textbox", { name: "Replace" }), {
+      target: { value: replacement },
+    });
+    await vi.waitFor(() => expect(FakeWorker.all.length).toBeGreaterThan(0));
+    const searcher = FakeWorker.all[0]!;
+    await vi.waitFor(() => expect(searcher.messages.length).toBeGreaterThan(0));
+    await answer(searcher, searcher.messages.at(-1)!);
+    return controls;
+  };
+
+  it("replaces in a worker and applies its result", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"], ["x2", "x3"]]);
+      const controls = await openRegexSearch("x\\d", "z");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(1));
+      // Nothing is replaced on the main thread while the worker runs.
+      expect(data(3, 2)).toEqual([["A", "B"], ["x1", "y"], ["x2", "x3"]]);
+      const replacer = replacers()[0]!;
+      await answer(replacer, replacer.messages[0]!);
+      expect(data(3, 2)).toEqual([["A", "B"], ["z", "y"], ["z", "z"]]);
+      expect(replacer.terminated).toBe(true);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops a worker result for rows that changed meanwhile", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"]]);
+      const controls = await openRegexSearch("x\\d", "first");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(1));
+      // The sheet changes while the worker runs.
+      act(() =>
+        grid().onCellEdited!([1, 1], {
+          kind: GridCellKind.Text,
+          data: "edited",
+          displayData: "edited",
+          allowOverlay: true,
+        }),
+      );
+      const [replacer] = replacers();
+      await answer(replacer!, replacer!.messages[0]!);
+      expect(cell(0, 1)).toBe("x1");
+      // The dropped result is reported, not silently ignored.
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The sheet changed while replacing, so nothing was replaced",
+      );
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("applies only the newest of two Replace all presses, without a false notice", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"]]);
+      // Not idempotent: a press repeated after a false "nothing was replaced"
+      // notice would turn "xx1" into "xxxx1".
+      const controls = await openRegexSearch("x", "xx");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(2));
+      const [first, second] = replacers();
+      // The older press was overtaken by the newer one: its result is dropped quietly.
+      await answer(first!, first!.messages[0]!);
+      expect(cell(0, 1)).toBe("x1");
+      await answer(second!, second!.messages[0]!);
+      expect(cell(0, 1)).toBe("xx1");
+      expect(screen.queryByText(/nothing was replaced/)).toBeNull();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports a dropped Replace all result when a press in another tab came after it", async () => {
+    FakeWorker.all = [];
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      await start([["A", "B"], ["x1", "y"]]);
+      const controls = await openRegexSearch("x", "xx");
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(1));
+      // Another tab, and Replace all there while the first tab's worker runs.
+      fireEvent.click(screen.getByRole("button", { name: "New sheet" }));
+      const searcher = FakeWorker.all[0]!;
+      const asked = searcher.messages.length;
+      await vi.waitFor(() => expect(searcher.messages.length).toBeGreaterThan(asked));
+      await answer(searcher, searcher.messages.at(-1)!);
+      fireEvent.click(controls.getByRole("button", { name: "Replace all" }));
+      await vi.waitFor(() => expect(replacers()).toHaveLength(2));
+      const [first] = replacers();
+      await answer(first!, first!.messages[0]!);
+      // The first tab's result is not applied, and the user is told so.
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The sheet changed while replacing, so nothing was replaced",
+      );
     } finally {
       cleanup();
       vi.unstubAllGlobals();

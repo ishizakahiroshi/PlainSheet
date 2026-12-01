@@ -13,6 +13,7 @@ import {
 } from "../lib/csv";
 import { parseTableDocument, serializeTableText, type SerializeOptions } from "../lib/formats";
 import { t } from "../lib/i18n";
+import { withWrittenRows } from "../lib/structured";
 import type {
   CellValue,
   Delimiter,
@@ -152,6 +153,8 @@ export function useFile({
     async (paths: string[], options: LoadPathOptions = {}) => {
       const generation = ++loadGenerationRef.current;
       let message: string | null = null;
+      // Read every path even when another load starts meanwhile: the list was
+      // handed out once (dialog, drop, second launch) and is not sent again.
       for (const path of paths) {
         try {
           const loaded = await readPath(path, options);
@@ -159,9 +162,10 @@ export function useFile({
         } catch (error) {
           message = loadErrorMessage(error);
         }
-        if (generation !== loadGenerationRef.current) {
-          return;
-        }
+      }
+      // Only the latest load reports, so an older one does not replace its toast.
+      if (generation !== loadGenerationRef.current) {
+        return;
       }
       if (message) {
         onToast(message);
@@ -279,14 +283,14 @@ export function useFile({
             currentMeta.newline,
             serializeOptions(currentMeta, format),
           );
-          await writeFileHandle(handle, content);
+          await writeFileHandle(handle, browserFileText(content, format, currentMeta.encoding));
           fileHandlesRef.current.set(docId, handle);
           completeSave(docId, rows, {
             fileName: handle.name,
             delimiter,
             dirty: false,
             format,
-            ...savedShape(currentMeta, format, content),
+            ...savedShape(currentMeta, format, content, rows),
           });
           onToast(t("toastSaved"));
           return;
@@ -305,12 +309,12 @@ export function useFile({
           currentMeta.newline,
           serializeOptions(currentMeta, format),
         );
-        downloadText(content, fileName);
+        downloadText(browserFileText(content, format, currentMeta.encoding), fileName);
         fileHandlesRef.current.delete(docId);
         completeSave(
           docId,
           rows,
-          { fileName, delimiter, format, ...savedShape(currentMeta, format, content) },
+          { fileName, delimiter, format, ...savedShape(currentMeta, format, content, rows) },
           { keepDirty: true },
         );
         onToast(t("toastDownloadKeepsUnsaved"));
@@ -348,7 +352,7 @@ export function useFile({
         dirty: false,
         format,
         fileStamp: written.stamp,
-        ...savedShape(currentMeta, format, content),
+        ...savedShape(currentMeta, format, content, rows),
       });
       onRecentPath?.(path);
       onToast(t("toastSaved"));
@@ -383,8 +387,11 @@ export function useFile({
               return;
             }
           }
-          await writeFileHandle(handle, content);
-          completeSave(docId, rows, { dirty: false, ...savedShape(currentMeta, format, content) });
+          await writeFileHandle(handle, browserFileText(content, format, currentMeta.encoding));
+          completeSave(docId, rows, {
+            dirty: false,
+            ...savedShape(currentMeta, format, content, rows),
+          });
           onToast(t("toastSaved"));
           return;
         }
@@ -392,8 +399,13 @@ export function useFile({
           await saveAs();
           return;
         }
-        downloadText(content, currentMeta.fileName ?? "untitled.csv");
-        completeSave(docId, rows, savedShape(currentMeta, format, content), { keepDirty: true });
+        downloadText(
+          browserFileText(content, format, currentMeta.encoding),
+          currentMeta.fileName ?? "untitled.csv",
+        );
+        completeSave(docId, rows, savedShape(currentMeta, format, content, rows), {
+          keepDirty: true,
+        });
         onToast(t("toastDownloadKeepsUnsaved"));
         return;
       }
@@ -423,7 +435,7 @@ export function useFile({
         encoding,
         dirty: false,
         fileStamp: written.stamp,
-        ...savedShape(currentMeta, format, content),
+        ...savedShape(currentMeta, format, content, rows),
       });
       onRecentPath?.(currentMeta.filePath);
       onToast(t("toastSaved"));
@@ -745,6 +757,19 @@ async function assertBrowserFileNotBinary(file: File): Promise<void> {
   }
 }
 
+// Blob.text() drops a leading BOM, so look at the bytes.
+async function startsWithUtf8Bom(file: File): Promise<boolean> {
+  if (typeof file.slice !== "function") {
+    return false;
+  }
+  const headSlice = file.slice(0, 3);
+  if (typeof headSlice.arrayBuffer !== "function") {
+    return false;
+  }
+  const bytes = new Uint8Array(await headSlice.arrayBuffer());
+  return bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+}
+
 async function loadBrowserFile(
   file: File,
   loadData: UseFileOptions["loadData"],
@@ -756,6 +781,7 @@ async function loadBrowserFile(
     const format = formatFromPath(file.name);
 
     if ((format === "csv" || format === "tsv") && file.size >= STREAM_PARSE_THRESHOLD) {
+      const hasBom = await startsWithUtf8Bom(file);
       const peek = await file.slice(0, 64 * 1024).text();
       if (peek.includes("\0")) {
         throw new LoadError("nul");
@@ -776,7 +802,7 @@ async function loadBrowserFile(
         delimiter,
         newline,
         trailingNewline: hasTrailingNewline(tail),
-        encoding: "utf-8",
+        encoding: hasBom ? "utf-8-bom" : "utf-8",
         format,
       });
       if (loaded === false) {
@@ -796,13 +822,14 @@ async function loadBrowserFile(
     }
     // Mirror the Rust decoder and the CSV parser: drop a leading UTF-8 BOM so
     // BOM'd JSON/YAML load identically in the browser build instead of dying
-    // inside JSON.parse.
+    // inside JSON.parse. Keep whether it was there, so a save writes it back.
+    const hasBom = content.startsWith("\uFEFF");
     content = content.replace(/^\uFEFF/, "");
     const parsed = readTableText(content, format);
     const loaded = loadData(parsed.rows, {
       ...parsed.meta,
       fileName: file.name,
-      encoding: "utf-8",
+      encoding: hasBom ? "utf-8-bom" : "utf-8",
       format,
     });
     if (loaded === false) {
@@ -860,12 +887,19 @@ function sameFormat(meta: SheetMeta, format: FileFormat): boolean {
 }
 
 // What the file looks like after a save, apart from its cells: the next save
-// compares against the file as written, not as first opened.
-function savedShape(meta: SheetMeta, format: FileFormat, content: string): Partial<SheetMeta> {
+// compares against the file as written, not as first opened. Each record of a
+// JSON / YAML file is tied to the row it was written from.
+function savedShape(
+  meta: SheetMeta,
+  format: FileFormat,
+  content: string,
+  rows: readonly (readonly CellValue[])[],
+): Partial<SheetMeta> {
   let structured: StructuredSource | undefined;
   if (format === "json" || format === "yaml") {
     try {
-      structured = parseTableDocument(content, format, ",").meta.structured;
+      const written = parseTableDocument(content, format, ",").meta.structured;
+      structured = written && withWrittenRows(written, rows);
     } catch {
       structured = undefined;
     }
@@ -960,6 +994,14 @@ function saveFilePickerTypes(): SaveFilePickerType[] {
 
 function openFilePickerTypes(): SaveFilePickerType[] {
   return saveFilePickerTypes();
+}
+
+const UTF8_BOM = String.fromCharCode(0xfeff);
+
+// The browser build writes UTF-8 only. Like the desktop save, a file opened
+// with a BOM (or set to UTF-8 BOM in Settings) gets it back.
+function browserFileText(content: string, format: FileFormat, encoding: Encoding): string {
+  return encodingForFormat(format, encoding) === "utf-8-bom" ? UTF8_BOM + content : content;
 }
 
 async function writeFileHandle(handle: FsFileHandle, content: string): Promise<void> {

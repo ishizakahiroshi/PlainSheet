@@ -141,6 +141,8 @@ const dictionaries = {
     filterMore: "ほか {count} 件。検索で絞り込んでください",
     toastSearchTooSlow:
       "検索に時間がかかりすぎるため止めました。正規表現を見直してください（例: (a+)+ のような入れ子の繰り返し）",
+    toastReplaceStale:
+      "置換の途中で表が変わったため、置換していません。もう一度「全置換」を押してください",
     totalAverage: "合計 {total} / 平均 {average}",
     statsFull: "合計 {total} / 平均 {average} / 個数 {count} / 最大 {max} / 最小 {min}",
     statsCountOnly: "個数 {count}",
@@ -326,6 +328,8 @@ const dictionaries = {
     filterMore: "{count} more. Search to narrow the list.",
     toastSearchTooSlow:
       "The search took too long and was stopped. Check the regular expression (e.g. nested repeats like (a+)+).",
+    toastReplaceStale:
+      "The sheet changed while replacing, so nothing was replaced. Press Replace all again.",
     totalAverage: "Total {total} / Average {average}",
     statsFull: "Total {total} / Avg {average} / Count {count} / Max {max} / Min {min}",
     statsCountOnly: "Count {count}",

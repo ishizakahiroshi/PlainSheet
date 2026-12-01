@@ -43,6 +43,9 @@ export function useSearchHits(
 ): SearchState {
   const workerRef = useRef<Worker | null>(null);
   const requestRef = useRef(0);
+  // The worker is still running a request. A new search must not queue
+  // behind it: a slow pattern would make the next one time out too.
+  const busyRef = useRef(false);
   const inWorker = options.regex && query !== "" && typeof Worker !== "undefined";
   const input = useMemo(
     () => ({ rows, query, options, allowedRows }),
@@ -74,6 +77,7 @@ export function useSearchHits(
       }
       workerRef.current = worker;
       worker.onmessage = (event: MessageEvent<{ id: number; hits: SearchHit[] }>) => {
+        busyRef.current = false;
         if (event.data.id !== requestRef.current) {
           return;
         }
@@ -86,6 +90,7 @@ export function useSearchHits(
         }
         worker.terminate();
         workerRef.current = null;
+        busyRef.current = false;
         setResult({ input, hits: [], timedOut: true });
       }, SEARCH_TIMEOUT_MS);
       const request: SearchRequest = {
@@ -95,12 +100,18 @@ export function useSearchHits(
         options,
         allowedRows: allowedRows ? [...allowedRows] : null,
       };
+      busyRef.current = true;
       worker.postMessage(request);
     }, DEBOUNCE_MS);
     return () => {
       ++requestRef.current;
       clearTimeout(debounce);
       clearTimeout(timeout);
+      if (busyRef.current) {
+        workerRef.current?.terminate();
+        workerRef.current = null;
+        busyRef.current = false;
+      }
     };
   }, [inWorker, input]);
 
