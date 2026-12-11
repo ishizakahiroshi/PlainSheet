@@ -13,6 +13,7 @@ import {
 } from "../lib/csv";
 import { parseTableDocument, serializeTableText, type SerializeOptions } from "../lib/formats";
 import { t } from "../lib/i18n";
+import { saveSettingsOf, type SaveSettings } from "../lib/saveSettings";
 import { withWrittenRows } from "../lib/structured";
 import type {
   CellValue,
@@ -34,15 +35,15 @@ type UseFileOptions = {
   // owner did not load the rows (it already told the user why).
   loadData: (rows: CellValue[][], meta: Partial<SheetMeta>) => boolean | void;
   // Applies save-completed metadata to the tab the save started from. A save
-  // awaits the disk or a dialog, and the user may switch tabs or keep typing
-  // meanwhile, so the owner marks the tab clean only if its rows still equal
-  // the rows that were written. With keepDirty the tab stays as it is (a
-  // browser download, whose result the app cannot see).
+  // awaits the disk or a dialog, and the user may switch tabs, keep typing or
+  // change a save setting meanwhile, so the owner marks the tab clean only if
+  // its rows still equal the rows that were written and its save settings
+  // still equal the ones the write used.
   completeSave: (
     docId: string,
     savedRows: CellValue[][],
     meta: Partial<SheetMeta>,
-    options?: { keepDirty?: boolean },
+    outcome: SaveOutcome,
   ) => void;
   getRows: () => CellValue[][];
   getMeta: () => SheetMeta;
@@ -55,6 +56,12 @@ type UseFileOptions = {
   /** Returns the active document tab ID so browser file handles stay scoped per tab. */
   getActiveId?: () => string;
 };
+
+// How a save ended. A browser download leaves the file as it was, and the app
+// cannot see the result, so the tab stays as it is (keepDirty). A write put
+// the rows in the file with the save settings the sheet had when the save
+// started (startedWith).
+export type SaveOutcome = { keepDirty: true } | { startedWith: SaveSettings };
 
 // Sent by the native side when files arrive for a running app (a second
 // launch, or macOS open-document events).
@@ -285,13 +292,18 @@ export function useFile({
           );
           await writeFileHandle(handle, browserFileText(content, format, currentMeta.encoding));
           fileHandlesRef.current.set(docId, handle);
-          completeSave(docId, rows, {
-            fileName: handle.name,
-            delimiter,
-            dirty: false,
-            format,
-            ...savedShape(currentMeta, format, content, rows),
-          });
+          completeSave(
+            docId,
+            rows,
+            {
+              fileName: handle.name,
+              delimiter,
+              dirty: false,
+              format,
+              ...savedShape(currentMeta, format, content, rows),
+            },
+            { startedWith: saveSettingsOf(currentMeta) },
+          );
           onToast(t("toastSaved"));
           return;
         }
@@ -344,16 +356,21 @@ export function useFile({
       if (!written) {
         return;
       }
-      completeSave(docId, rows, {
-        filePath: path,
-        fileName: fileNameFromPath(path),
-        delimiter,
-        encoding,
-        dirty: false,
-        format,
-        fileStamp: written.stamp,
-        ...savedShape(currentMeta, format, content, rows),
-      });
+      completeSave(
+        docId,
+        rows,
+        {
+          filePath: path,
+          fileName: fileNameFromPath(path),
+          delimiter,
+          encoding,
+          dirty: false,
+          format,
+          fileStamp: written.stamp,
+          ...savedShape(currentMeta, format, content, rows),
+        },
+        { startedWith: saveSettingsOf(currentMeta) },
+      );
       onRecentPath?.(path);
       onToast(t("toastSaved"));
     } catch (error) {
@@ -388,10 +405,12 @@ export function useFile({
             }
           }
           await writeFileHandle(handle, browserFileText(content, format, currentMeta.encoding));
-          completeSave(docId, rows, {
-            dirty: false,
-            ...savedShape(currentMeta, format, content, rows),
-          });
+          completeSave(
+            docId,
+            rows,
+            { dirty: false, ...savedShape(currentMeta, format, content, rows) },
+            { startedWith: saveSettingsOf(currentMeta) },
+          );
           onToast(t("toastSaved"));
           return;
         }
@@ -431,12 +450,17 @@ export function useFile({
       if (!written) {
         return;
       }
-      completeSave(docId, rows, {
-        encoding,
-        dirty: false,
-        fileStamp: written.stamp,
-        ...savedShape(currentMeta, format, content, rows),
-      });
+      completeSave(
+        docId,
+        rows,
+        {
+          encoding,
+          dirty: false,
+          fileStamp: written.stamp,
+          ...savedShape(currentMeta, format, content, rows),
+        },
+        { startedWith: saveSettingsOf(currentMeta) },
+      );
       onRecentPath?.(currentMeta.filePath);
       onToast(t("toastSaved"));
     } catch (error) {
