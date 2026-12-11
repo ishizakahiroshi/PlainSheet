@@ -1,6 +1,6 @@
 [package]
 name = "plainsheet"
-version = "0.1.4"
+version = "0.1.5"
 description = "PlainSheet desktop CSV editor"
 authors = ["PlainSheet contributors"]
 license = "MIT"

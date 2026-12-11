@@ -4,6 +4,17 @@ All notable changes to PlainSheet are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-11
+
+### Fixed
+
+- A save setting (encoding, newline, formula-injection guard, omit empty
+  cells) changed while a save was still writing the file no longer looks
+  saved. The sheet stays marked unsaved with the new value, and the next save
+  writes it.
+- Desktop: an encoding chosen while a save was writing the file is no longer
+  set back to the encoding that was written.
+
 ## [0.1.4] - 2026-12-01
 
 ### Changed
