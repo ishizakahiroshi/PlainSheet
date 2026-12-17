@@ -1,0 +1,67 @@
+name: Rust tests
+
+# Runs the Rust unit tests in src-tauri: saving through a temporary file,
+# keeping Windows ACLs / alternate data streams, paths longer than MAX_PATH,
+# keeping Unix permissions / hard links, and encoding detection.
+# Some tests are #[cfg(windows)] or #[cfg(unix)], so they only run on that
+# platform; hence the three-OS matrix.
+#
+# This is kept apart from tauri-release.yml so the release workflow stays as it is.
+#
+# No frontend build is needed: `cargo test` compiles without Tauri's
+# custom-protocol feature (only `tauri build` turns it on), so
+# tauri::generate_context!() points at devUrl and does not embed the
+# frontendDist folder (../dist). The tests therefore compile without dist/.
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-test:
+    name: cargo test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          # The same fixed version as tauri-release.yml.
+          toolchain: 1.100.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # The same packages as the Linux build in tauri-release.yml: the test
+      # binary links the Tauri runtime (WebKitGTK, GTK) even though it opens no window.
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: Run cargo test
+        working-directory: src-tauri
+        run: cargo test --locked
