@@ -1,4 +1,5 @@
 import { Plus, X } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
 import { t } from "../lib/i18n";
 import type { DocumentSnapshot } from "../hooks/useDocuments";
 
@@ -11,38 +12,85 @@ type TabBarProps = {
 };
 
 export function TabBar({ documents, activeId, onSelect, onClose, onNew }: TabBarProps) {
+  const tabsRef = useRef(new Map<string, HTMLButtonElement>());
+  const closingTabRef = useRef<string | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    if (closingTabRef.current && !tabsRef.current.has(closingTabRef.current)) {
+      if (document.activeElement === document.body) {
+        tabsRef.current.get(activeId)?.focus();
+      }
+      closingTabRef.current = undefined;
+    }
+  }, [activeId, documents]);
+
   return (
-    <div className="tabBar" role="tablist" aria-label={t("tabsLabel")}>
-      <div className="tabBar__tabs">
-        {documents.map((doc) => {
+    <div className="tabBar">
+      <div className="tabBar__tabs" role="tablist" aria-label={t("tabsLabel")}>
+        {documents.map((doc, index) => {
           const active = doc.id === activeId;
           const label = doc.meta.fileName ?? t("untitled");
           return (
             <div
               key={doc.id}
-              className={`tabBar__tab${active ? " tabBar__tab--active" : ""}`}
-              role="tab"
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              onClick={() => onSelect(doc.id)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onSelect(doc.id);
-                }
-              }}
+              className={`tabBar__item${active ? " tabBar__item--active" : ""}`}
+              role="presentation"
             >
-              <span className="tabBar__label" title={doc.meta.filePath ?? label}>
-                {doc.meta.dirty ? "● " : ""}
-                {label}
-              </span>
+              <button
+                type="button"
+                className="tabBar__tab"
+                ref={(button) => {
+                  if (button) {
+                    tabsRef.current.set(doc.id, button);
+                  } else {
+                    tabsRef.current.delete(doc.id);
+                  }
+                }}
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onClick={() => onSelect(doc.id)}
+                onKeyDown={(event) => {
+                  const count = documents.length;
+                  let nextIndex: number;
+                  switch (event.key) {
+                    case "ArrowLeft":
+                      nextIndex = (index + count - 1) % count;
+                      break;
+                    case "ArrowRight":
+                      nextIndex = (index + 1) % count;
+                      break;
+                    case "Home":
+                      nextIndex = 0;
+                      break;
+                    case "End":
+                      nextIndex = count - 1;
+                      break;
+                    default:
+                      return;
+                  }
+                  event.preventDefault();
+                  const next = documents[nextIndex]!;
+                  tabsRef.current.get(next.id)?.focus();
+                  if (next.id !== activeId) {
+                    onSelect(next.id);
+                  }
+                }}
+              >
+                <span className="tabBar__label" title={doc.meta.filePath ?? label}>
+                  {doc.meta.dirty ? "● " : ""}
+                  {label}
+                </span>
+              </button>
               {documents.length > 1 ? (
                 <button
                   type="button"
                   className="tabBar__close"
                   aria-label={t("closeTab")}
-                  onClick={(event) => {
-                    event.stopPropagation();
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => {
+                    closingTabRef.current = doc.id;
+                    tabsRef.current.get(doc.id)?.focus();
                     onClose(doc.id);
                   }}
                 >

@@ -32,6 +32,7 @@ type GlideSheetProps = {
   rows: CellValue[][];
   /** Optional mapping from visible row index → source row index (filter mode). */
   rowSourceIndexes?: number[] | null;
+  filteredColumns?: readonly number[];
   columnCount: number;
   sourceRowCount?: number;
   columnSourceIndexes?: number[];
@@ -156,6 +157,7 @@ type HeaderDragState = {
 export function GlideSheet({
   rows,
   rowSourceIndexes,
+  filteredColumns = [],
   columnCount,
   sourceRowCount = rows.length,
   columnSourceIndexes,
@@ -313,14 +315,17 @@ export function GlideSheet({
     () =>
       Array.from(
         { length: Math.max(visibleColumnCount + BUFFER_COLS, MIN_GRID_COLS) },
-        (_, index) => ({
-          title: columnName(toSourceCol(index)),
-          id: String(toSourceCol(index)),
-          width: colWidths[toSourceCol(index)] ?? 120,
-          hasMenu: true,
-        }),
+        (_, index) => {
+          const sourceCol = toSourceCol(index);
+          return {
+            title: columnName(sourceCol) + (filteredColumns.includes(sourceCol) ? " ●" : ""),
+            id: String(sourceCol),
+            width: colWidths[sourceCol] ?? 120,
+            hasMenu: true,
+          };
+        },
       ),
-    [visibleColumnCount, colWidths, toSourceCol],
+    [visibleColumnCount, colWidths, toSourceCol, filteredColumns],
   );
 
   const rowCount = Math.max(rows.length + BUFFER_ROWS, MIN_GRID_ROWS);
