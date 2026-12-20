@@ -163,7 +163,9 @@ describe("desktop unsaved-change prompts (F-01, F-02)", () => {
     expect(tabNames()).toEqual(["● a.csv", "b.csv"]);
 
     const tabA = screen.getByRole("tab", { name: /a\.csv/ });
-    await act(async () => fireEvent.click(within(tabA).getByRole("button", { name: "Close tab" })));
+    await act(async () =>
+      fireEvent.click(within(tabA.parentElement!).getByRole("button", { name: "Close tab" })),
+    );
 
     expect(harness.ask).toHaveBeenLastCalledWith(t("confirmCloseTab"), expect.anything());
     expect(tabNames()).toEqual(["● a.csv", "b.csv"]);

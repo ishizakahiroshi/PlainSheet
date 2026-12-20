@@ -1,5 +1,6 @@
 import { t } from "../lib/i18n";
 import { normalizeRange } from "../lib/clipboard";
+import { columnName } from "../lib/columns";
 import type { CellValue, Range, Selection, SheetMeta } from "../types/sheet";
 
 type StatusBarProps = {
@@ -7,6 +8,9 @@ type StatusBarProps = {
   columnCount: number;
   selection: Selection;
   range: Range;
+  visibleRowCount?: number;
+  filteredColumns?: readonly number[];
+  onClearFilters?: () => void;
   meta: SheetMeta;
   zoom?: number;
   // Rows and columns shown on screen. A selection spans hidden and filtered-out
@@ -34,6 +38,9 @@ export function StatusBar({
   columnCount,
   selection,
   range,
+  visibleRowCount,
+  filteredColumns,
+  onClearFilters,
   meta,
   zoom,
   isRowVisible,
@@ -61,10 +68,28 @@ export function StatusBar({
     meta.format === "json" || meta.format === "yaml" || meta.format === "markdown"
       ? meta.format.toUpperCase()
       : t("csvLabel", { delimiter: meta.delimiter === "\t" ? "TSV" : meta.delimiter });
+  const filteredLabel = filteredColumns?.length
+    ? t("filteredColumns", { columns: filteredColumns.map(columnName).join(", ") })
+    : null;
 
   return (
     <footer className="statusBar">
-      <span>{t("rowsCols", { rows: rows.length, cols: columnCount })}</span>
+      <span>
+        {visibleRowCount === undefined
+          ? t("rowsCols", { rows: rows.length, cols: columnCount })
+          : t("visibleRows", { visible: visibleRowCount, total: rows.length, cols: columnCount })}
+      </span>
+      {filteredLabel ? (
+        <button
+          className="statusBar__filter"
+          type="button"
+          aria-label={`${t("filterAll")} (${filteredLabel})`}
+          title={t("filterAll")}
+          onClick={onClearFilters}
+        >
+          {filteredLabel} ×
+        </button>
+      ) : null}
       <span>{t("selectedRange", { rows: selectedRows, cols: selectedCols })}</span>
       <span>{meta.encoding.toUpperCase()}</span>
       <span>{meta.newline}</span>

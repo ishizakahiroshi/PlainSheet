@@ -102,6 +102,8 @@ export function useFile({
   // Browser-only: handles returned by File System Access open/save pickers,
   // keyed by document tab ID so tabs with identical filenames never collide.
   const fileHandlesRef = useRef<Map<string, FsFileHandle>>(new Map());
+  // Prevents overlapping saves on the same tab while a dialog or write is pending.
+  const savingDocsRef = useRef<Set<string>>(new Set());
   const loadGenerationRef = useRef(0);
   const loadPathsRef = useRef<(paths: string[]) => Promise<void>>(async () => undefined);
   const loadDataRef = useRef(loadData);
@@ -260,13 +262,8 @@ export function useFile({
     [confirmDiscard, confirmOverwrite],
   );
 
-  const saveAs = useCallback(async () => {
-    try {
-      // Capture the tab and its rows before any dialog: the user can switch
-      // tabs or keep editing while the picker is open or the write is pending.
-      const docId = getActiveIdRef.current();
-      const rows = getRows();
-      const currentMeta = getMeta();
+  const performSaveAs = useCallback(
+    async (docId: string, rows: CellValue[][], currentMeta: SheetMeta) => {
       const defaultName = currentMeta.fileName ?? "untitled.csv";
       if (!isTauriRuntime()) {
         const fsWindow = fsAccessWindow();
@@ -277,8 +274,11 @@ export function useFile({
               suggestedName: defaultName,
               types: saveFilePickerTypes(),
             });
-          } catch {
-            return;
+          } catch (error) {
+            if (error instanceof DOMException && error.name === "AbortError") {
+              return;
+            }
+            throw error;
           }
           const format = formatFromPath(handle.name);
           const delimiter =
@@ -307,7 +307,7 @@ export function useFile({
           onToast(t("toastSaved"));
           return;
         }
-        const fileName = window.prompt("Save as", defaultName);
+        const fileName = window.prompt(t("saveAs"), defaultName);
         if (!fileName) {
           return;
         }
@@ -373,14 +373,36 @@ export function useFile({
       );
       onRecentPath?.(path);
       onToast(t("toastSaved"));
+    },
+    [completeSave, onToast, onRecentPath, writeToDisk],
+  );
+
+  const saveAs = useCallback(async () => {
+    // Capture the tab and its rows before any dialog: the user can switch
+    // tabs or keep editing while the picker is open or the write is pending.
+    const docId = getActiveIdRef.current();
+    if (savingDocsRef.current.has(docId)) {
+      onToast(t("toastSaveInProgress"));
+      return;
+    }
+    savingDocsRef.current.add(docId);
+    try {
+      await performSaveAs(docId, getRows(), getMeta());
     } catch (error) {
       onToast(saveErrorMessage(error));
+    } finally {
+      savingDocsRef.current.delete(docId);
     }
-  }, [getMeta, getRows, completeSave, onToast, onRecentPath, writeToDisk]);
+  }, [getMeta, getRows, onToast, performSaveAs]);
 
   const saveFile = useCallback(async () => {
+    const docId = getActiveIdRef.current();
+    if (savingDocsRef.current.has(docId)) {
+      onToast(t("toastSaveInProgress"));
+      return;
+    }
+    savingDocsRef.current.add(docId);
     try {
-      const docId = getActiveIdRef.current();
       const rows = getRows();
       const currentMeta = getMeta();
       if (!isTauriRuntime()) {
@@ -394,17 +416,18 @@ export function useFile({
         );
         const handle = fileHandlesRef.current.get(docId);
         if (handle && handle.name === currentMeta.fileName) {
+          const text = browserFileText(content, format, currentMeta.encoding);
           if (typeof handle.queryPermission === "function") {
             let permission = await handle.queryPermission({ mode: "readwrite" });
             if (permission !== "granted" && typeof handle.requestPermission === "function") {
               permission = await handle.requestPermission({ mode: "readwrite" });
             }
             if (permission !== "granted") {
-              await saveAs();
+              await performSaveAs(docId, rows, currentMeta);
               return;
             }
           }
-          await writeFileHandle(handle, browserFileText(content, format, currentMeta.encoding));
+          await writeFileHandle(handle, text);
           completeSave(
             docId,
             rows,
@@ -415,7 +438,7 @@ export function useFile({
           return;
         }
         if (fsAccessWindow()?.showSaveFilePicker) {
-          await saveAs();
+          await performSaveAs(docId, rows, currentMeta);
           return;
         }
         downloadText(
@@ -429,7 +452,7 @@ export function useFile({
         return;
       }
       if (!currentMeta.filePath) {
-        await saveAs();
+        await performSaveAs(docId, rows, currentMeta);
         return;
       }
       const format = currentMeta.format ?? "csv";
@@ -465,8 +488,10 @@ export function useFile({
       onToast(t("toastSaved"));
     } catch (error) {
       onToast(saveErrorMessage(error));
+    } finally {
+      savingDocsRef.current.delete(docId);
     }
-  }, [getMeta, getRows, completeSave, onToast, saveAs, onRecentPath, writeToDisk]);
+  }, [getMeta, getRows, completeSave, onToast, performSaveAs, onRecentPath, writeToDisk]);
 
   const loadSample = useCallback(async () => {
     try {
@@ -759,6 +784,7 @@ async function openBrowserFiles(
   input.accept = ".csv,.tsv,.txt,.md,.markdown,.json,.yaml,.yml,text/csv,text/tab-separated-values";
   const files = await new Promise<File[]>((resolve) => {
     input.onchange = () => resolve(Array.from(input.files ?? []));
+    input.oncancel = () => resolve([]);
     input.click();
   });
   for (const file of files) {
@@ -814,7 +840,7 @@ async function loadBrowserFile(
       const newline = detectNewline(peek);
       const tail = await file.slice(Math.max(0, file.size - 2)).text();
       const info: CsvParseInfo = {};
-      const rows = await parseCsvStream(streamFileText(file), delimiter, {
+      const rows = await parseCsvStream(rejectNulChunks(streamFileText(file)), delimiter, {
         totalBytes: file.size,
         onProgress: (ratio) => {
           onToast(t("toastLoading", { percent: Math.round(ratio * 100) }));
@@ -941,8 +967,24 @@ function keptMarkdownLayout(meta: SheetMeta, format: FileFormat): MarkdownLayout
   return format === "markdown" && meta.format === "markdown" ? meta.markdown : undefined;
 }
 
+class UnsupportedBrowserEncodingError extends Error {
+  constructor() {
+    super("unsupported browser encoding");
+    this.name = "UnsupportedBrowserEncodingError";
+  }
+}
+
+async function* rejectNulChunks(chunks: AsyncIterable<string>): AsyncGenerator<string> {
+  for await (const chunk of chunks) {
+    if (chunk.includes("\0")) {
+      throw new LoadError("nul");
+    }
+    yield chunk;
+  }
+}
+
 function saveErrorMessage(error: unknown): string {
-  if (error === "cannot-represent") {
+  if (error instanceof UnsupportedBrowserEncodingError || error === "cannot-represent") {
     return t("toastSaveFailedEncoding");
   }
   if (error === "permission-denied") {
@@ -1023,9 +1065,17 @@ function openFilePickerTypes(): SaveFilePickerType[] {
 const UTF8_BOM = String.fromCharCode(0xfeff);
 
 // The browser build writes UTF-8 only. Like the desktop save, a file opened
-// with a BOM (or set to UTF-8 BOM in Settings) gets it back.
-function browserFileText(content: string, format: FileFormat, encoding: Encoding): string {
-  return encodingForFormat(format, encoding) === "utf-8-bom" ? UTF8_BOM + content : content;
+// with a BOM (or set to UTF-8 BOM in Settings) gets it back. Refuse any other
+// encoding instead of silently writing UTF-8.
+function browserFileText(content: string, format: FileFormat, encoding?: Encoding): string {
+  const effective = encodingForFormat(format, encoding ?? "utf-8");
+  if (effective === "utf-8-bom") {
+    return UTF8_BOM + content;
+  }
+  if (effective !== "utf-8") {
+    throw new UnsupportedBrowserEncodingError();
+  }
+  return content;
 }
 
 async function writeFileHandle(handle: FsFileHandle, content: string): Promise<void> {

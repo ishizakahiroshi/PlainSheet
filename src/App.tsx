@@ -65,6 +65,7 @@ type ReplaceAllRequest = Omit<ReplaceRequest, "type">;
 type PendingConfirm = {
   action: () => void;
   message: string;
+  fallbackFocus: HTMLElement | null;
 } | null;
 
 // How far past the data a typed value may land (rows / columns of gap).
@@ -83,6 +84,7 @@ export default function App() {
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
   const [filterPopover, setFilterPopover] = useState<FilterPopoverState>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
+  const contextOriginRef = useRef<HTMLElement | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -199,6 +201,7 @@ export default function App() {
 
   useEffect(() => {
     setLocale(settings.locale);
+    document.documentElement.lang = settings.locale;
   }, [settings.locale]);
 
   const [systemIsDark, setSystemIsDark] = useState(() =>
@@ -492,6 +495,10 @@ export default function App() {
   );
   const displayRows = useMemo(() => visibleRows.map((row) => row.values), [visibleRows]);
   const rowSourceIndexes = useMemo(() => visibleRows.map((row) => row.sourceIndex), [visibleRows]);
+  const activeFilterColumns = useMemo(
+    () => [...filter.filters.keys()].sort((a, b) => a - b),
+    [filter.filters],
+  );
   // Rows past the data are empty and always shown.
   const isRowVisible = useMemo(() => {
     const shown = new Set(rowSourceIndexes);
@@ -685,6 +692,8 @@ export default function App() {
     x: number,
     y: number,
   ) => {
+    contextOriginRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const target = liveTarget({ kind, row, col });
     if (target.kind === "row") {
       setSelectedRows(target.selectionIndexes);
@@ -977,6 +986,7 @@ export default function App() {
     const id = workspace.activeId,
       rev = revision.current.value;
     setPendingConfirm({
+      fallbackFocus: contextMenu ? contextOriginRef.current : null,
       message: t("confirmTargets", {
         count: indexes.length,
         ranges: targetRanges(indexes, axis === "column"),
@@ -1438,6 +1448,7 @@ export default function App() {
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (settingsOpen || helpOpen || pendingConfirm) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const target = event.target;
     const editingText =
@@ -1489,18 +1500,6 @@ export default function App() {
       event.preventDefault();
       updateSettings({ zoom: 1 });
     } else if (!editingText && event.key === "Escape") {
-      if (settingsOpen) {
-        setSettingsOpen(false);
-        return;
-      }
-      if (helpOpen) {
-        setHelpOpen(false);
-        return;
-      }
-      if (pendingConfirm) {
-        setPendingConfirm(null);
-        return;
-      }
       setSearchOpen(false);
       setContextMenu(null);
       setFilterPopover(null);
@@ -1610,19 +1609,36 @@ export default function App() {
           reason: !indexes.length ? t("virtualTarget") : undefined,
         },
       );
-      menuItems.push({
-        label: filter.filters.has(col) ? t("filterClear") : t("filter"),
-        action: () => {
-          if (!guardMenu()) return;
-          if (filter.filters.has(col)) {
-            recordBeforeChange();
-            filter.setColumnFilter(col, null);
-          } else {
+      if (filter.filters.has(col)) {
+        menuItems.push(
+          {
+            label: t("filterEdit"),
+            action: () => {
+              if (!guardMenu()) return;
+              setFilterPopover({ col, x: contextMenu.x, y: contextMenu.y });
+            },
+            reason: !indexes.length ? t("virtualTarget") : undefined,
+          },
+          {
+            label: t("filterClear"),
+            action: () => {
+              if (!guardMenu()) return;
+              recordBeforeChange();
+              filter.setColumnFilter(col, null);
+            },
+            reason: !indexes.length ? t("virtualTarget") : undefined,
+          },
+        );
+      } else {
+        menuItems.push({
+          label: t("filter"),
+          action: () => {
+            if (!guardMenu()) return;
             setFilterPopover({ col, x: contextMenu.x, y: contextMenu.y });
-          }
-        },
-        reason: !indexes.length ? t("virtualTarget") : undefined,
-      });
+          },
+          reason: !indexes.length ? t("virtualTarget") : undefined,
+        });
+      }
       menuItems.push(
         {
           label: t("freezeToHere"),
@@ -1742,6 +1758,7 @@ export default function App() {
           <GlideSheet
             rows={displayRows}
             rowSourceIndexes={rowSourceIndexes}
+            filteredColumns={activeFilterColumns}
             sourceRowCount={sheet.rows.length}
             columnSourceIndexes={columnSourceIndexes}
             selectedRows={selectedRows}
@@ -1860,6 +1877,12 @@ export default function App() {
         columnCount={sheet.columnCount}
         selection={selectionState.selection}
         range={selectionState.range}
+        visibleRowCount={filter.hasFilters ? rowSourceIndexes.length : undefined}
+        filteredColumns={activeFilterColumns}
+        onClearFilters={() => {
+          recordBeforeChange();
+          filter.clearAll();
+        }}
         meta={sheet.meta}
         zoom={settings.zoom}
         isRowVisible={isRowVisible}
@@ -1886,6 +1909,7 @@ export default function App() {
       <ConfirmDialog
         open={pendingConfirm !== null}
         message={pendingConfirm?.message}
+        fallbackFocus={pendingConfirm?.fallbackFocus}
         onCancel={() => setPendingConfirm(null)}
         onConfirm={() => {
           pendingConfirm?.action();
@@ -1896,12 +1920,14 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         encoding={sheet.meta.encoding}
+        desktopEncoding={isTauriRuntime()}
         newline={sheet.meta.newline}
         zebra={settings.zebra}
         headerHighlight={settings.headerHighlight}
         csvFormulaGuard={sheet.meta.csvFormulaGuard}
         omitEmptyCells={sheet.meta.omitEmptyCells}
         theme={settings.theme}
+        locale={settings.locale}
         useHeaderRow={settings.useHeaderRow}
         onEncodingChange={(encoding) =>
           sheet.setMeta({ encoding, dirty: true, settingsChanged: true })
@@ -1916,6 +1942,10 @@ export default function App() {
           sheet.setMeta({ omitEmptyCells: value, dirty: true, settingsChanged: true })
         }
         onThemeChange={(theme) => updateSettings({ theme })}
+        onLocaleChange={(locale) => {
+          setLocale(locale);
+          updateSettings({ locale });
+        }}
         onUseHeaderRowChange={(useHeaderRow) => updateSettings({ useHeaderRow })}
         onReopenWithEncoding={
           isTauriRuntime() && sheet.meta.filePath

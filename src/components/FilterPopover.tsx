@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../lib/i18n";
 import { uniqueColumnValues } from "../hooks/useFilter";
 import type { CellValue } from "../types/sheet";
@@ -36,11 +36,26 @@ export function FilterPopover({
   );
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [term, setTerm] = useState("");
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ left: 0, top: 0 });
   const matching = useMemo(() => {
     const needle = term.trim().toLowerCase();
     return needle === "" ? values : values.filter((value) => value.toLowerCase().includes(needle));
   }, [values, term]);
   const shown = matching.slice(0, FILTER_LIST_LIMIT);
+
+  useLayoutEffect(() => {
+    if (!state || !popoverRef.current) {
+      return;
+    }
+    const rect = popoverRef.current.getBoundingClientRect();
+    const width = rect.width || 224;
+    const height = rect.height || 284;
+    setPosition({
+      left: Math.max(8, Math.min(state.x, window.innerWidth - width - 8)),
+      top: Math.max(8, Math.min(state.y, window.innerHeight - height - 8)),
+    });
+  }, [state, shown.length]);
 
   useEffect(() => {
     if (!state) {
@@ -75,21 +90,14 @@ export function FilterPopover({
 
   // "Select all" works on the values the search shows.
   const allSelected = matching.length > 0 && matching.every((value) => checked.has(value));
-  const left =
-    typeof window !== "undefined"
-      ? Math.max(4, Math.min(state.x, window.innerWidth - 224))
-      : state.x;
-  const top =
-    typeof window !== "undefined"
-      ? Math.max(4, Math.min(state.y, window.innerHeight - 284))
-      : state.y;
 
   return (
     <div
+      ref={popoverRef}
       className="filterPopover"
       role="dialog"
       aria-label={t("filter")}
-      style={{ left, top }}
+      style={position}
     >
       <div className="filterPopover__actions">
         <button
