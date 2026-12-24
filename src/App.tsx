@@ -73,6 +73,11 @@ type PendingConfirm = {
 const TYPE_GAP_ROWS = 10_000;
 const TYPE_GAP_COLS = 1_000;
 
+// How long a message stays. Two seconds is enough for "Saved", not for a
+// sentence that says what to do about the file's encoding.
+const messageDurationMs = (message: string) =>
+  Math.min(10_000, Math.max(2_000, message.length * 100));
+
 export default function App() {
   const sheet = useSheet();
   const selectionState = useSelection();
@@ -291,7 +296,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 2000);
+    }, messageDurationMs(message));
   }, []);
 
   const getLive = useCallback((): ActiveDocumentLive => {

@@ -204,4 +204,30 @@ describe("browser file operation safety", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(handle.createWritable).toHaveBeenCalledTimes(2));
   });
+
+  it("keeps a long message on screen until it can be read", async () => {
+    const showMessage = async (name: string, parts: (string | Uint8Array)[]) => {
+      (window as unknown as Record<string, unknown>).showOpenFilePicker = vi
+        .fn()
+        .mockResolvedValue([makeHandle(name, parts)]);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open" })));
+    };
+    vi.useFakeTimers();
+    try {
+      render(<App />);
+      await showMessage("not-utf8.csv", [Uint8Array.of(0x83, 0x65)]);
+      expect(screen.getByText(t("toastLoadNotUtf8"))).toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(6000));
+      expect(screen.getByText(t("toastLoadNotUtf8"))).toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(4000));
+      expect(screen.queryByText(t("toastLoadNotUtf8"))).not.toBeInTheDocument();
+
+      await showMessage("ok.csv", ["a,b\n"]);
+      expect(screen.getByText(t("toastLoaded"))).toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByText(t("toastLoaded"))).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
