@@ -4,14 +4,17 @@ import type { SheetMeta } from "../types/sheet";
 
 const invoke = vi.fn();
 const listeners = new Map<string, () => void>();
+// Resolves when the native side has registered a listener.
+let registered: Promise<void> = Promise.resolve();
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invoke(...args),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: (event: string, handler: () => void) => {
+  listen: async (event: string, handler: () => void) => {
+    await registered;
     listeners.set(event, handler);
-    return Promise.resolve(() => listeners.delete(event));
+    return () => listeners.delete(event);
   },
 }));
 
@@ -61,6 +64,7 @@ describe("opening the file the app was started with", () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     invoke.mockReset();
     listeners.clear();
+    registered = Promise.resolve();
   });
 
   it("loads the file named at launch", async () => {
@@ -111,6 +115,25 @@ describe("opening the file the app was started with", () => {
     await waitFor(() => expect(listeners.has("plainsheet://open-file")).toBe(true));
     expect(loadData).not.toHaveBeenCalled();
     listeners.get("plainsheet://open-file")?.();
+    await waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
+  });
+
+  it("loads a file handed over before the window listens for more files", async () => {
+    let register: () => void = () => undefined;
+    registered = new Promise<void>((resolve) => {
+      register = resolve;
+    });
+    const waiting: string[][] = [];
+    const { loadData } = setup({ pending: waiting });
+    invoke.mockImplementation(async (command: string) =>
+      command === "take_pending_files"
+        ? waiting.splice(0).flat()
+        : { content: "a,b\n1,2\n", encoding: "utf-8" },
+    );
+    await act(async () => undefined);
+    // The event that announces this file has no listener yet.
+    waiting.push([STARTUP_PATH]);
+    await act(async () => register());
     await waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
   });
 

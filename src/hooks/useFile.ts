@@ -589,8 +589,10 @@ export function useFile({
         }
         unlistenOpen = handler;
       })
-      .catch(() => undefined);
-    openPendingFilesSafely();
+      .catch(() => undefined)
+      // Take the waiting files only once events are heard: a file handed over
+      // between the two would wait until the next event, or for ever.
+      .finally(openPendingFilesSafely);
 
     return () => {
       cancelled = true;
