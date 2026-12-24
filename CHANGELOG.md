@@ -29,6 +29,9 @@ All notable changes to PlainSheet are recorded here. The format follows
 - Saving while a cell or the cell content bar is being edited writes the text
   typed so far. Before, it was left out although the sheet showed as saved, and
   closing the window then lost it without asking.
+- Text typed in the cell content bar right after another file was opened from
+  there goes to the cell the bar shows. It was left out of the save, or Enter
+  wrote it to the cell that was selected in the previous file.
 - Ctrl+O, Ctrl+S, Ctrl+F and the other shortcuts work right after the start and
   whenever nothing in the window has the focus.
 - Japanese input: the Enter that ends a conversion in the search box no longer

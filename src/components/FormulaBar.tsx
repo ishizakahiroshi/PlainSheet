@@ -32,18 +32,25 @@ export function FormulaBar({
   const refFocused = useRef(false);
   const skipBlurCommit = useRef(false);
   const prevResetKey = useRef(resetKey);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (prevResetKey.current !== resetKey) {
       prevResetKey.current = resetKey;
-      focused.current = false;
+      // Another sheet is shown now. The caret can still be in the bar, and no
+      // focus event follows then: what is typed next belongs to the cell that
+      // is selected in this sheet. A window in the background gets that event
+      // when it comes back.
+      const typing = document.hasFocus() && document.activeElement === inputRef.current;
+      focused.current = typing;
       refFocused.current = false;
-      skipBlurCommit.current = true;
+      skipBlurCommit.current = !typing;
+      target.current = { row, col };
       setDraft(value);
       setRefDraft(reference);
       setRefInvalid(false);
     }
-  }, [resetKey, value, reference]);
+  }, [resetKey, value, reference, row, col]);
 
   useEffect(() => {
     if (!focused.current) {
@@ -103,6 +110,7 @@ export function FormulaBar({
           multi-line cell here used to join its lines. Enter commits;
           Shift+Enter or Alt+Enter adds a line break. */}
       <textarea
+        ref={inputRef}
         className="formulaBar__input"
         aria-label={t("formulaInput")}
         rows={Math.min(4, draft.split("\n").length)}

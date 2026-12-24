@@ -210,6 +210,46 @@ describe("text still being typed when saving", () => {
   });
 });
 
+describe("typing on in the cell content bar after another file was opened", () => {
+  // B2 is selected in the first file; the second one opens with A1 selected.
+  async function openSecondFromBar() {
+    await openSheet();
+    const box = screen.getByRole("textbox", { name: "Name box" });
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "B2" } });
+    await press(box, "Enter");
+    const bar = screen.getByRole("textbox", { name: "Cell content" });
+    act(() => bar.focus());
+    showOpenFilePicker.mockResolvedValue([csvHandle("x,y\nz,w\n", "two.csv")]);
+    await press(bar, "o", { ctrlKey: true });
+    await waitFor(() => expect(readCell(0, 0)).toBe("x"));
+    expect(box).toHaveValue("A1");
+    expect(bar).toHaveValue("x");
+    expect(bar).toHaveFocus();
+    fireEvent.change(bar, { target: { value: "typed" } });
+    return bar;
+  }
+
+  it("Ctrl+S writes the text", async () => {
+    const bar = await openSecondFromBar();
+    await press(bar, "s", { ctrlKey: true });
+    await waitFor(() => expect(written).toEqual(["typed,y\nz,w\n"]));
+  });
+
+  it("closing the page asks first", async () => {
+    await openSecondFromBar();
+    const event = new Event("beforeunload", { cancelable: true });
+    act(() => void window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it("Enter writes to the cell the bar shows", async () => {
+    const bar = await openSecondFromBar();
+    await press(bar, "Enter");
+    expect([readCell(0, 0), readCell(1, 1)]).toEqual(["typed", "w"]);
+  });
+});
+
 describe("filter list", () => {
   const openMenu = () =>
     act(async () => {
@@ -239,7 +279,9 @@ describe("filter list", () => {
     expect(readCell(0, 1)).toBe("");
 
     await openMenu();
-    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Edit filter" }));
+    fireEvent.click(
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: "Edit filter" }),
+    );
     expect(screen.getByRole("checkbox", { name: "c" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(readCell(0, 0)).toBe("a");
