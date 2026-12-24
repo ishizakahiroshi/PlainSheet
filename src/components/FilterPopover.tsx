@@ -37,6 +37,7 @@ export function FilterPopover({
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [term, setTerm] = useState("");
   const popoverRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0 });
   const matching = useMemo(() => {
     const needle = term.trim().toLowerCase();
@@ -56,6 +57,19 @@ export function FilterPopover({
       top: Math.max(8, Math.min(state.y, window.innerHeight - height - 8)),
     });
   }, [state, shown.length]);
+
+  useLayoutEffect(() => {
+    if (!state) {
+      return;
+    }
+    const opener = document.activeElement;
+    searchRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus();
+      }
+    };
+  }, [state]);
 
   useEffect(() => {
     if (!state) {
@@ -98,6 +112,13 @@ export function FilterPopover({
       role="dialog"
       aria-label={t("filter")}
       style={position}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
     >
       <div className="filterPopover__actions">
         <button
@@ -129,6 +150,7 @@ export function FilterPopover({
         </button>
       </div>
       <input
+        ref={searchRef}
         className="filterPopover__search"
         type="search"
         aria-label={t("filterSearch")}

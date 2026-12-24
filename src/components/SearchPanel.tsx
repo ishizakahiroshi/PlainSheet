@@ -63,6 +63,7 @@ export function SearchPanel({
         placeholder={t("findPlaceholder")}
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter" && event.shiftKey) {
             onPrevious();
           } else if (event.key === "Enter") {

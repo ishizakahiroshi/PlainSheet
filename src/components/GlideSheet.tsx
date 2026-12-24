@@ -48,6 +48,8 @@ type GlideSheetProps = {
   activeSearchHit: string | null;
   scrollNonce: number;
   focusCell?: { row: number; col: number; nonce: number } | null;
+  /** A new value gives the grid the keyboard focus. */
+  focusNonce?: number;
   theme: "light" | "dark";
   zebra: boolean;
   headerHighlight: boolean;
@@ -173,6 +175,7 @@ export function GlideSheet({
   activeSearchHit,
   scrollNonce,
   focusCell,
+  focusNonce = 0,
   theme,
   zebra,
   headerHighlight,
@@ -772,6 +775,12 @@ export function GlideSheet({
     if (row < 0 || col < 0) return;
     ref.current?.scrollTo(col, row);
   }, [focusCell?.nonce, focusCell?.row, focusCell?.col, toVisibleRow, toVisibleCol]);
+
+  useEffect(() => {
+    if (focusNonce > 0) {
+      ref.current?.focus();
+    }
+  }, [focusNonce]);
 
   const rangeStartRow = range?.startRow;
   const rangeStartCol = range?.startCol;

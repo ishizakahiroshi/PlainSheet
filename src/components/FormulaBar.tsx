@@ -10,6 +10,8 @@ type FormulaBarProps = {
   resetKey?: string;
   onCommit: (row: number, col: number, value: string, reselect: boolean) => void;
   onJump?: (ref: ReturnType<typeof parseCellRef>) => void;
+  // Enter or Escape ended the typing: the keyboard goes back to the grid.
+  onDone?: () => void;
 };
 
 export function FormulaBar({
@@ -20,6 +22,7 @@ export function FormulaBar({
   resetKey,
   onCommit,
   onJump,
+  onDone,
 }: FormulaBarProps) {
   const [draft, setDraft] = useState(value);
   const [refDraft, setRefDraft] = useState(reference);
@@ -86,11 +89,13 @@ export function FormulaBar({
             setRefInvalid(false);
             onJump?.(parsed);
             event.currentTarget.blur();
+            onDone?.();
           }
           if (event.key === "Escape") {
             setRefDraft(reference);
             setRefInvalid(false);
             event.currentTarget.blur();
+            onDone?.();
           }
         }}
       />
@@ -143,11 +148,13 @@ export function FormulaBar({
             skipBlurCommit.current = true;
             onCommit(target.current.row, target.current.col, draft, true);
             event.currentTarget.blur();
+            onDone?.();
           }
           if (event.key === "Escape") {
             skipBlurCommit.current = true;
             setDraft(value);
             event.currentTarget.blur();
+            onDone?.();
           }
         }}
       />

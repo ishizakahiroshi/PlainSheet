@@ -122,6 +122,10 @@ export default function App() {
   const [focusCell, setFocusCell] = useState<{ row: number; col: number; nonce: number } | null>(
     null,
   );
+  // Bumped to give the grid the keyboard focus. Without it the focus stays on
+  // nothing after Enter in the cell content bar, and arrow keys do nothing.
+  const [gridFocusNonce, setGridFocusNonce] = useState(0);
+  const focusGrid = () => setGridFocusNonce((nonce) => nonce + 1);
   const resizeTransaction = useRef<{
     id: string;
     entry: HistoryEntry;
@@ -1447,9 +1451,9 @@ export default function App() {
     updateSettings({ zoom: next });
   };
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleKeyDown = (event: KeyboardEvent) => {
     if (settingsOpen || helpOpen || pendingConfirm) return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.isComposing || event.keyCode === 229) return;
     const target = event.target;
     const editingText =
       (target instanceof HTMLInputElement &&
@@ -1500,11 +1504,24 @@ export default function App() {
       event.preventDefault();
       updateSettings({ zoom: 1 });
     } else if (!editingText && event.key === "Escape") {
+      if (searchOpen) focusGrid();
       setSearchOpen(false);
       setContextMenu(null);
       setFilterPopover(null);
     }
   };
+  // A key pressed while nothing has the focus (right after the start, or after
+  // the focused button went away) goes to the page body, outside the app's
+  // root element, so its onKeyDown does not see it.
+  const handleKeyDownRef = useRef(handleKeyDown);
+  handleKeyDownRef.current = handleKeyDown;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target === document.body) handleKeyDownRef.current(event);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const hasData = sheet.rows.length > 0;
   const columnFilterSelected = filterPopover
@@ -1673,7 +1690,7 @@ export default function App() {
   const formulaResetKey = `${workspace.activeId}:${loadNonce}`;
 
   return (
-    <div className="appShell" onKeyDown={handleKeyDown}>
+    <div className="appShell" onKeyDown={(event) => handleKeyDown(event.nativeEvent)}>
       <TitleBar meta={sheet.meta} />
       <TabBar
         documents={tabDocuments}
@@ -1724,7 +1741,10 @@ export default function App() {
         onPrevious={() => jumpSearch(-1)}
         onReplace={replaceCurrent}
         onReplaceAll={replaceAll}
-        onClose={() => setSearchOpen(false)}
+        onClose={() => {
+          setSearchOpen(false);
+          focusGrid();
+        }}
       />
       {hasData ? (
         <>
@@ -1736,6 +1756,7 @@ export default function App() {
             resetKey={formulaResetKey}
             onCommit={(row, col, value, reselect) => commitCell(row, col, value, reselect)}
             onJump={handleJump}
+            onDone={focusGrid}
           />
           {(view.hiddenRows.length > 0 || view.hiddenColumns.length > 0) && (
             <div className="visibilityBar" aria-label={t("showAll")}>
@@ -1774,6 +1795,7 @@ export default function App() {
             activeSearchHit={activeSearchHit}
             scrollNonce={searchScrollNonce}
             focusCell={focusCell}
+            focusNonce={gridFocusNonce}
             theme={effectiveTheme}
             zebra={settings.zebra}
             headerHighlight={settings.headerHighlight}
