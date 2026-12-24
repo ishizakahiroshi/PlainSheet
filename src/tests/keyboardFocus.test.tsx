@@ -219,6 +219,33 @@ describe("filter list", () => {
       } as never);
     });
 
+  it("keeps the filter when a filtered value is gone and as many values remain", async () => {
+    showOpenFilePicker.mockResolvedValue([csvHandle("a,1\nb,2\nc,3\n")]);
+    await openSheet();
+    await openMenu();
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "c" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    // The only "b" becomes "c": the column now holds a and c, the filter a and b.
+    act(() =>
+      harness.grid!.onCellEdited!([0, 1], {
+        kind: GridCellKind.Text,
+        data: "c",
+        displayData: "c",
+        allowOverlay: true,
+      }),
+    );
+    expect(readCell(0, 1)).toBe("");
+
+    await openMenu();
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Edit filter" }));
+    expect(screen.getByRole("checkbox", { name: "c" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(readCell(0, 0)).toBe("a");
+    expect(readCell(0, 1)).toBe("");
+  });
+
   it("takes the focus when it opens and gives it back on Escape", async () => {
     await openSheet();
     act(() => screen.getByTestId("canvas-boundary").focus());

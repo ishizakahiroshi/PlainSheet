@@ -198,7 +198,8 @@ export function FilterPopover({
           type="button"
           className="filterPopover__apply"
           onClick={() => {
-            if (checked.size === values.length) {
+            // Not a count: `checked` can hold values that are no longer in the column.
+            if (values.every((value) => checked.has(value))) {
               onApply(state.col, null);
             } else {
               onApply(state.col, checked);
