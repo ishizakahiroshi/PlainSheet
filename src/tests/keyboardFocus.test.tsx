@@ -177,6 +177,39 @@ describe("keyboard focus returns to the grid", () => {
   });
 });
 
+describe("text still being typed when saving", () => {
+  it("Ctrl+S writes the text in the cell content bar and keeps the caret there", async () => {
+    await openSheet();
+    const bar = screen.getByRole("textbox", { name: "Cell content" });
+    act(() => bar.focus());
+    fireEvent.change(bar, { target: { value: "typed" } });
+    await press(bar, "s", { ctrlKey: true });
+    await waitFor(() => expect(written).toEqual(["typed,b\nc,d\n"]));
+    expect(bar).toHaveFocus();
+    expect(within(screen.getByRole("contentinfo")).getByText("Saved")).toBeInTheDocument();
+  });
+
+  it("Ctrl+S writes the text in the open cell editor", async () => {
+    await openSheet();
+    const editor = screen.getByRole("textbox", { name: "cell editor" });
+    harness.editing = [1, 1];
+    act(() => editor.focus());
+    fireEvent.change(editor, { target: { value: "typed" } });
+    await press(editor, "s", { ctrlKey: true });
+    await waitFor(() => expect(written).toEqual(["a,b\nc,typed\n"]));
+  });
+
+  it("asks before the page closes over text that was not committed yet", async () => {
+    await openSheet();
+    const bar = screen.getByRole("textbox", { name: "Cell content" });
+    act(() => bar.focus());
+    fireEvent.change(bar, { target: { value: "typed" } });
+    const event = new Event("beforeunload", { cancelable: true });
+    act(() => void window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  });
+});
+
 describe("filter list", () => {
   const openMenu = () =>
     act(async () => {

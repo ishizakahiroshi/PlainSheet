@@ -27,6 +27,7 @@ import { Toolbar } from "./components/Toolbar";
 import { parseClipboardText, clipboardTsv, normalizeRange } from "./lib/clipboard";
 import { confirmDiscard } from "./lib/confirm";
 import { setLocale, t } from "./lib/i18n";
+import { commitOpenEditor } from "./lib/openEditor";
 import { parseCellRef } from "./lib/cellref";
 import { sortRows, type SortDirection } from "./lib/sort";
 import { MAX_ZOOM, MIN_ZOOM, pushRecentFile, ZOOM_STEP } from "./lib/settings";
@@ -233,6 +234,7 @@ export default function App() {
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      commitOpenEditor();
       if (!workspace.anyDirty && !metaRef.current.dirty) {
         return;
       }
@@ -261,6 +263,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     getCurrentWindow()
       .onCloseRequested(async (event) => {
+        commitOpenEditor();
         if (unsavedRef.current && !(await confirmDiscard(t("confirmUnsaved")))) {
           event.preventDefault();
         }
@@ -1468,6 +1471,7 @@ export default function App() {
       void file.openFile();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
+      commitOpenEditor();
       void file.saveFile();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
