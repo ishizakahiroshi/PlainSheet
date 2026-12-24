@@ -4,6 +4,48 @@ All notable changes to PlainSheet are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Interface language (Japanese / English) in Settings. It applies at once.
+- Filters: the status bar shows how many rows are visible and clears all
+  filters with one click, filtered columns are marked in their header, and
+  "Edit filter" in the column menu changes a filter without clearing it first.
+- Narrow windows: the toolbar puts what does not fit behind "More actions", and
+  the start page, search bar and status bar wrap instead of being cut off.
+- Keyboard: arrow keys, Home and End move between tabs. Dialogs and the filter
+  list take the focus, close with Escape and give the focus back.
+
+### Changed
+
+- After Enter or Escape in the cell content bar, a jump from the name box, or
+  closing the search, the keyboard goes back to the grid.
+- Long messages stay on screen longer (up to ten seconds).
+- CI runs the Rust tests on Windows, macOS and Linux.
+
+### Fixed
+
+- Saving while a cell or the cell content bar is being edited writes the text
+  typed so far. Before, it was left out although the sheet showed as saved, and
+  closing the window then lost it without asking.
+- Ctrl+O, Ctrl+S, Ctrl+F and the other shortcuts work right after the start and
+  whenever nothing in the window has the focus.
+- Japanese input: the Enter that ends a conversion in the search box no longer
+  jumps to the next match.
+- Desktop: a file opened from outside while the app is still starting is no
+  longer left unopened.
+- Web: Settings offers only the encodings the browser version can write (UTF-8
+  with or without BOM); it used to write UTF-8 whatever was chosen.
+- Web: binary content anywhere in a large file is noticed, not only at its
+  start.
+- Pressing Save again while the tab is still being saved says so instead of
+  starting a second write to the same file.
+
+### Security
+
+- Rust crates with known advisories updated (serde_json, anyhow, tokio).
+
 ## [0.1.5] - 2026-12-11
 
 ### Fixed

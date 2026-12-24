@@ -10,10 +10,12 @@ PlainSheet opens CSV and other plain text table files as a clean editable sheet,
 - Auto-fit columns when a file is opened
 - Edit cells directly with keyboard-friendly navigation
 - Add and delete rows and columns
+- Sort, filter, hide, and freeze columns from the column menu
 - Search, replace, undo, and redo
 - Copy and paste cell ranges as TSV
 - Save with UTF-8, UTF-8 BOM, Shift_JIS, EUC-JP, or Latin-1 in the Tauri app
 - Drag and drop files in the desktop app and web demo
+- Japanese and English interface (switch it in Settings; it starts in Japanese)
 - Open a file straight from the command line or the "Open with" menu in the desktop app
 - Local-first: no server upload and no AI API calls
 
@@ -36,11 +38,11 @@ npm install -g plainsheet # install, then run `plainsheet` or `plainsheet data.c
 
 Each release lists SHA-256 checksums in `SHA256SUMS.txt`; the npm packages carry the same files.
 
-The builds are not code-signed. A file downloaded in a browser can trigger a Windows SmartScreen or macOS Gatekeeper warning on first start; installing through npm avoids the browser download. Linux needs WebKitGTK 4.1 (for example `libwebkit2gtk-4.1-0`), and Windows needs the WebView2 Runtime that Windows 11 and current Windows 10 already include.
+The builds are not code-signed. A file downloaded in a browser can trigger a Windows SmartScreen or macOS Gatekeeper warning on first start; installing through npm avoids the browser download. On Linux, make the downloaded file executable first (`chmod +x PlainSheet-linux-x86_64`). Linux needs WebKitGTK 4.1 (for example `libwebkit2gtk-4.1-0`), and Windows needs the WebView2 Runtime that Windows 11 and current Windows 10 already include.
 
 ## Status
 
-PlainSheet is at `v0.1.5`. It is optimized for small to medium plain text tables; files larger than 50 MB are not opened by the desktop app. Richer export options and Git diff helpers are planned after the first release. See [CHANGELOG.md](CHANGELOG.md).
+PlainSheet is at `v0.1.5`. It is optimized for small to medium plain text tables; files larger than 50 MB are not opened by the desktop app. Richer export options and Git diff helpers are planned. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
@@ -72,7 +74,9 @@ PlainSheet treats every cell as plain text, so some conversions are inherently l
 
 ## Web Demo Notes
 
-The web build can open files through the browser file picker and saves by downloading a new file. Direct overwrite save is handled by the Tauri desktop app.
+The web build opens files through the browser file picker or by drag and drop. In browsers with the File System Access API (Chrome, Edge), Save writes back to the file you opened with the picker, after the browser asks for permission. Other browsers download a new file instead, and the sheet stays marked unsaved because the page cannot see where the download went.
+
+The web build reads and writes UTF-8 only. Use the desktop app for Shift_JIS, EUC-JP, and Latin-1 files.
 
 ## License
 

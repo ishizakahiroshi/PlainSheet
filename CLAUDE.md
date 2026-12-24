@@ -19,16 +19,17 @@ spreadsheet format.
 - Save as UTF-8, UTF-8 BOM, Shift_JIS, EUC-JP, or Latin-1 in the desktop app
 - Local-first: no server upload, no AI API calls
 
-**Status**: `v0.1.0`. Optimized for small to medium tables. The grid is a
+**Status**: see `package.json` for the version and [CHANGELOG.md](CHANGELOG.md)
+for what changed. Optimized for small to medium tables. The grid is a
 canvas-virtualized component (`glide-data-grid`). Large-file support, richer
-export, and Git diff helpers are planned post-release.
+export, and Git diff helpers are planned.
 
 ## Tech Stack
 
 | Layer    | Choice |
 |----------|--------|
 | Frontend | React 18 + TypeScript (ESM) |
-| Build    | Vite 5 + `tsc` |
+| Build    | Vite 6 + `tsc` |
 | Runtime  | Bun (package manager + scripts) |
 | Grid     | `@glideapps/glide-data-grid` (canvas-based, virtualized) |
 | Desktop  | Tauri v2 (Rust) — `@tauri-apps/api`, plugin `dialog`; file IO via custom Rust commands (`encoding_rs`) |
@@ -61,8 +62,9 @@ PlainSheet/
 
 ## Cross-Platform Notes
 
-- Web build: opens files via the browser file picker, saves by downloading a
-  new file. Direct overwrite save is handled by the Tauri desktop app only.
+- Web build: opens files via the browser file picker. Save overwrites the
+  opened file where the File System Access API exists (Chromium browsers), and
+  downloads a new file elsewhere. It reads and writes UTF-8 only.
 - Desktop file system access goes through Tauri plugins; keep platform-specific
   behavior behind the plugin layer so the React side stays OS-agnostic.
 
