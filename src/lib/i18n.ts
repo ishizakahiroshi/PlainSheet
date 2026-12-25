@@ -171,6 +171,9 @@ const dictionaries = {
     keysJump: "名前ボックスに入力して Enter",
     toastTypeTooFar:
       "データから離れすぎた場所には入力できません。データの下 {rows} 行・右 {cols} 列までのマスに入力してください",
+    toastJumpTooFar:
+      "データから離れすぎた場所へは移動できません。データの下 {rows} 行・右 {cols} 列までです",
+    appendHint: "ここに入力すると {row} 行目になります",
     filterMore: "ほか {count} 件。検索で絞り込んでください",
     toastSearchTooSlow:
       "検索に時間がかかりすぎるため止めました。正規表現を見直してください（例: (a+)+ のような入れ子の繰り返し）",
@@ -393,6 +396,9 @@ const dictionaries = {
     keysJump: "Name box + Enter",
     toastTypeTooFar:
       "This cell is too far from the data. Type within {rows} rows below or {cols} columns right of it.",
+    toastJumpTooFar:
+      "That cell is too far from the data. Go to a cell within {rows} rows below or {cols} columns right of it.",
+    appendHint: "Type here to add row {row}",
     filterMore: "{count} more. Search to narrow the list.",
     toastSearchTooSlow:
       "The search took too long and was stopped. Check the regular expression (e.g. nested repeats like (a+)+).",

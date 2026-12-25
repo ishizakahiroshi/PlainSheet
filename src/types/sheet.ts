@@ -138,14 +138,6 @@ export const emptyView = (): SheetView => ({
 
 export type ColumnWidthMap = Record<number, number>;
 
-export const BUFFER_ROWS = 8;
-export const BUFFER_COLS = 8;
-
-// Excel-like baseline grid size shown even for small/empty sheets. The grid is
-// virtualized, so only visible cells are rendered regardless of these numbers.
-export const MIN_GRID_ROWS = 100000;
-export const MIN_GRID_COLS = 702; // up to column "ZZ"
-
 // Hard ceilings for parsed cell references (Excel parity). Without them a name
 // box jump like A99999999 flows into ensureSize and tries to materialize the
 // backing arrays for every skipped row.

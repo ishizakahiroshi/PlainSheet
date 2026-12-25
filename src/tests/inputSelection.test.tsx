@@ -556,7 +556,7 @@ describe("status bar totals of whole rows and columns", () => {
 describe("F2 opens the cell at the end of its text", () => {
   it("lets the grid open a cell with F2", async () => {
     await start();
-    expect(grid().keybindings).toEqual({
+    expect(grid().keybindings).toMatchObject({
       paste: false,
       activateCell: " |Enter|shift+Enter|F2",
     });

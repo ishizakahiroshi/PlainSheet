@@ -5,6 +5,7 @@ import {
   GridCellKind,
   type DataEditorRef,
   type DrawCellCallback,
+  type DrawHeaderCallback,
   type EditableGridCell,
   type FillPatternEventArgs,
   type GridCell,
@@ -18,11 +19,14 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import "@glideapps/glide-data-grid/dist/index.css";
-import { BUFFER_COLS, BUFFER_ROWS, MIN_GRID_COLS, MIN_GRID_ROWS } from "../types/sheet";
+import { MAX_GRID_ROWS } from "../types/sheet";
 import type { CellValue, ColumnWidthMap, Range } from "../types/sheet";
 import type { ContextMenuKind } from "./ContextMenu";
+import { GridOverlay, type GridViewport } from "./GridOverlay";
 import { TextEditorAtEnd } from "./TextEditorAtEnd";
+import { normalizeRange } from "../lib/clipboard";
 import { columnName } from "../lib/columns";
+import { paintColumnHeader } from "../lib/columnHeader";
 import {
   DEFAULT_COLUMN_WIDTH,
   MAX_COLUMN_WIDTH,
@@ -30,9 +34,13 @@ import {
   shownColumnWidth,
   storedColumnWidth,
 } from "../lib/columnWidth";
+import { dataEdgeMove } from "../lib/dataEdgeKeys";
 import { drawActiveCellFrame } from "../lib/gridDraw";
-import { GRID_PALETTES, gridTheme } from "../lib/gridTheme";
+import { gridSize, nextReach, type GridReach } from "../lib/gridExtent";
+import { GRID_PALETTES, gridMarkerFontSize, gridTheme } from "../lib/gridTheme";
+import { columnTitle } from "../lib/headerNames";
 import { t } from "../lib/i18n";
+import { isNumberText } from "../lib/numericColumns";
 import { targetRanges } from "../lib/selectionTarget";
 import { fillAlongAxis, positiveModulo } from "../lib/autofill";
 
@@ -42,6 +50,13 @@ import { fillAlongAxis, positiveModulo } from "../lib/autofill";
 const GRID_KEYBINDINGS = {
   paste: false,
   activateCell: " |Enter|shift+Enter|F2",
+  goToLastRow: false,
+  goToLastColumn: false,
+  goToLastCell: false,
+  selectToLastRow: false,
+  selectToLastColumn: false,
+  selectToLastCell: false,
+  selectAll: false,
 } as const;
 
 type GlideSheetProps = {
@@ -70,6 +85,9 @@ type GlideSheetProps = {
   theme: "light" | "dark";
   zebra: boolean;
   headerHighlight: boolean;
+  headerRow?: boolean;
+  columnNames?: readonly string[];
+  rightAlignedColumns?: ReadonlySet<number>;
   freezeColumns?: number;
   zoom?: number;
   onEdit: (row: number, col: number, value: string) => void;
@@ -105,6 +123,7 @@ const EMPTY_SELECTION: GridSelection = {
 };
 
 const EMPTY_INDEXES: number[] = [];
+const EMPTY_NAMES: readonly string[] = [];
 
 function compactToIndexes(selection: CompactSelection, maxIndex?: number): number[] {
   const indexes: number[] = [];
@@ -167,6 +186,9 @@ export function GlideSheet({
   theme,
   zebra,
   headerHighlight,
+  headerRow = false,
+  columnNames = EMPTY_NAMES,
+  rightAlignedColumns,
   freezeColumns = 0,
   zoom = 1,
   onEdit,
@@ -188,16 +210,33 @@ export function GlideSheet({
   const ref = useRef<DataEditorRef>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewportNonce, setViewportNonce] = useState(0);
+  const [viewport, setViewport] = useState<GridViewport | null>(null);
+  const [viewSize, setViewSize] = useState({ width: 0, height: 0 });
+  const [headerTip, setHeaderTip] = useState("");
   const viewportKey = useRef("");
   const onViewportChanged = useCallback((rect: Rectangle, tx: number, ty: number) => {
-    const key = `${rect.x}:${rect.y}:${rect.width}:${rect.height}:${tx}:${ty}`;
+    const clientHeight =
+      containerRef.current?.querySelector(".dvn-scroller")?.clientHeight ?? null;
+    const key = `${rect.x}:${rect.y}:${rect.width}:${rect.height}:${tx}:${ty}:${clientHeight}`;
     if (key !== viewportKey.current) {
       viewportKey.current = key;
+      setViewport({ y: rect.y, height: rect.height, ty, clientHeight });
       setViewportNonce((value) => value + 1);
     }
   }, []);
   useEffect(() => {
-    const refresh = () => setViewportNonce((value) => value + 1);
+    const refresh = () => {
+      const el = containerRef.current;
+      if (el) {
+        setViewSize((current) =>
+          current.width === el.clientWidth && current.height === el.clientHeight
+            ? current
+            : { width: el.clientWidth, height: el.clientHeight },
+        );
+      }
+      setViewportNonce((value) => value + 1);
+    };
+    refresh();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(refresh);
     if (containerRef.current) observer?.observe(containerRef.current);
     window.addEventListener("resize", refresh);
@@ -235,6 +274,15 @@ export function GlideSheet({
     return () => window.removeEventListener("mouseup", handleMouseUp);
   }, []);
 
+  const rowVisibleMap = useMemo(() => {
+    if (!rowSourceIndexes) return null;
+    const map = new Map<number, number>();
+    rowSourceIndexes.forEach((source, visible) => {
+      map.set(source, visible);
+    });
+    return map;
+  }, [rowSourceIndexes]);
+
   const toSourceRow = useCallback(
     (visibleRow: number): number => {
       const map = sourceMapRef.current;
@@ -246,13 +294,12 @@ export function GlideSheet({
   );
   const toVisibleRow = useCallback(
     (sourceRow: number): number => {
-      const map = sourceMapRef.current;
-      if (!map) return sourceRow;
+      if (!rowVisibleMap) return sourceRow;
       return sourceRow >= sourceRowCount
-        ? map.length + sourceRow - sourceRowCount
-        : map.indexOf(sourceRow);
+        ? rowVisibleMap.size + sourceRow - sourceRowCount
+        : (rowVisibleMap.get(sourceRow) ?? -1);
     },
-    [sourceRowCount],
+    [sourceRowCount, rowVisibleMap],
   );
   const toSourceCol = useCallback(
     (visibleCol: number): number =>
@@ -272,6 +319,33 @@ export function GlideSheet({
     [columnSourceIndexes, columnCount],
   );
   const visibleColumnCount = columnSourceIndexes?.length ?? columnCount;
+
+  const rowHeight = Math.round(28 * zoom);
+  const headerHeight = Math.round((headerRow ? 44 : 32) * zoom);
+  const reachRef = useRef<GridReach>({ row: -1, col: -1 });
+  const neededRow = Math.max(
+    toVisibleRow(selection.row),
+    range ? Math.max(toVisibleRow(range.startRow), toVisibleRow(range.endRow)) : -1,
+  );
+  const neededCol = Math.max(
+    toVisibleCol(selection.col),
+    range ? Math.max(toVisibleCol(range.startCol), toVisibleCol(range.endCol)) : -1,
+  );
+  reachRef.current = nextReach(
+    reachRef.current,
+    { row: neededRow, col: neededCol },
+    rows.length,
+    visibleColumnCount,
+  );
+  const { rows: rowCount, cols: colCount } = gridSize({
+    dataRows: rows.length,
+    dataCols: visibleColumnCount,
+    viewWidth: viewSize.width,
+    viewHeight: viewSize.height,
+    rowHeight,
+    columnWidth: shownColumnWidth(DEFAULT_COLUMN_WIDTH, zoom),
+    reach: reachRef.current,
+  });
 
   useLayoutEffect(() => {
     const container = containerRef.current?.getBoundingClientRect();
@@ -301,28 +375,37 @@ export function GlideSheet({
       }
     }
     setGapButtons(buttons);
-  }, [hiddenRows, hiddenColumns, toVisibleRow, toVisibleCol, viewportNonce, colWidths, zoom]);
+  }, [
+    hiddenRows,
+    hiddenColumns,
+    toVisibleRow,
+    toVisibleCol,
+    viewportNonce,
+    colWidths,
+    zoom,
+    headerHeight,
+  ]);
 
   const columns = useMemo<GridColumn[]>(
     () =>
-      Array.from(
-        { length: Math.max(visibleColumnCount + BUFFER_COLS, MIN_GRID_COLS) },
-        (_, index) => {
-          const sourceCol = toSourceCol(index);
-          return {
-            title: columnName(sourceCol) + (filteredColumns.includes(sourceCol) ? " ●" : ""),
-            id: String(sourceCol),
-            width: shownColumnWidth(colWidths[sourceCol] ?? DEFAULT_COLUMN_WIDTH, zoom),
-            hasMenu: true,
-          };
-        },
-      ),
-    [visibleColumnCount, colWidths, toSourceCol, filteredColumns, zoom],
+      Array.from({ length: colCount }, (_, index) => {
+        const sourceCol = toSourceCol(index);
+        return {
+          title:
+            columnTitle(sourceCol, columnNames) +
+            (filteredColumns.includes(sourceCol) ? " ●" : ""),
+          id: String(sourceCol),
+          width: shownColumnWidth(colWidths[sourceCol] ?? DEFAULT_COLUMN_WIDTH, zoom),
+          hasMenu: sourceCol < columnCount,
+        };
+      }),
+    [colCount, colWidths, toSourceCol, filteredColumns, zoom, columnNames, columnCount],
   );
 
-  const rowCount = Math.max(rows.length + BUFFER_ROWS, MIN_GRID_ROWS);
-  const rowHeight = Math.round(28 * zoom);
-  const headerHeight = Math.round(32 * zoom);
+  const blankSheet = useMemo(
+    () => sourceRowCount <= 1 && rows.every((row) => row.every((cell) => cell === "")),
+    [sourceRowCount, rows],
+  );
 
   const palette = GRID_PALETTES[theme];
   const editorTheme = useMemo<Partial<Theme>>(() => gridTheme(theme, zoom), [theme, zoom]);
@@ -331,6 +414,9 @@ export function GlideSheet({
 
   const getRowThemeOverride = useCallback(
     (row: number): Partial<Theme> | undefined => {
+      if (!blankSheet && row >= rows.length) {
+        return { bgCell: palette.outside };
+      }
       const sourceRow = toSourceRow(row);
       let override: Partial<Theme> | undefined;
       if (headerHighlight && sourceRow === 0) {
@@ -346,7 +432,7 @@ export function GlideSheet({
       }
       return override;
     },
-    [headerHighlight, zebra, palette, toSourceRow, keptRowSet],
+    [blankSheet, rows.length, headerHighlight, zebra, palette, toSourceRow, keptRowSet],
   );
 
   const activeHitCoords = useMemo<[number, number] | null>(() => {
@@ -361,32 +447,82 @@ export function GlideSheet({
     () => ({ textDark: palette.onHitCurrent, bgCell: palette.hitCurrent }),
     [palette],
   );
+  const outsideThemeOverride = useMemo<Partial<Theme>>(
+    () => ({ bgCell: palette.outside }),
+    [palette],
+  );
 
   const getCellContent = useCallback(
     (cell: Item): GridCell => {
       const [col, row] = cell;
       const sourceCol = toSourceCol(col);
+      const sourceRow = toSourceRow(row);
       const data = rows[row]?.[sourceCol] ?? "";
       const isActiveHit =
         activeHitCoords !== null &&
-        toSourceRow(row) === activeHitCoords[0] &&
+        sourceRow === activeHitCoords[0] &&
         sourceCol === activeHitCoords[1];
-      return isActiveHit
-        ? {
-            kind: GridCellKind.Text,
-            data,
-            displayData: data,
-            allowOverlay: true,
-            themeOverride: activeHitThemeOverride,
-          }
-        : {
-            kind: GridCellKind.Text,
-            data,
-            displayData: data,
-            allowOverlay: true,
-          };
+      const themeOverride = isActiveHit
+        ? activeHitThemeOverride
+        : !blankSheet && col >= visibleColumnCount
+          ? outsideThemeOverride
+          : undefined;
+      const alignRight =
+        Boolean(rightAlignedColumns?.has(sourceCol)) &&
+        (isNumberText(data) || (headerRow && sourceRow === 0));
+      return {
+        kind: GridCellKind.Text,
+        data,
+        displayData: data,
+        allowOverlay: true,
+        ...(themeOverride ? { themeOverride } : {}),
+        ...(alignRight ? { contentAlign: "right" as const } : {}),
+      };
     },
-    [rows, toSourceCol, toSourceRow, activeHitCoords, activeHitThemeOverride],
+    [
+      rows,
+      toSourceCol,
+      toSourceRow,
+      activeHitCoords,
+      activeHitThemeOverride,
+      blankSheet,
+      visibleColumnCount,
+      outsideThemeOverride,
+      rightAlignedColumns,
+      headerRow,
+    ],
+  );
+
+  const drawHeader = useCallback<DrawHeaderCallback>(
+    (args, drawContent) => {
+      if (args.columnIndex < 0 || !headerRow) {
+        drawContent();
+        return;
+      }
+      const sourceCol = toSourceCol(args.columnIndex);
+      paintColumnHeader({
+        ctx: args.ctx,
+        rect: args.rect,
+        menuBounds: args.menuBounds,
+        letter: columnName(sourceCol),
+        name: columnNames[sourceCol] ?? "",
+        align: rightAlignedColumns?.has(sourceCol) ? "right" : "left",
+        filtered: filteredColumns.includes(sourceCol),
+        hasMenu: sourceCol < columnCount,
+        outside: sourceCol >= columnCount,
+        selected: args.isSelected,
+        hovered: args.isHovered,
+        zoom,
+        fontFamily: args.theme.fontFamily,
+        colors: {
+          letter: args.theme.textMedium,
+          name: args.theme.textHeader,
+          selected: args.theme.textHeaderSelected,
+          accent: args.theme.accentColor,
+        },
+      });
+    },
+    [headerRow, toSourceCol, columnNames, rightAlignedColumns, filteredColumns, columnCount, zoom],
   );
 
   const activeCellCol = gridSelection.current?.cell[0];
@@ -394,11 +530,44 @@ export function GlideSheet({
   const drawCell = useCallback<DrawCellCallback>(
     (args, drawContent) => {
       drawContent();
+      if (!blankSheet && rows.length > 0 && visibleColumnCount > 0) {
+        const drawBottom = args.row === rows.length - 1 && args.col < visibleColumnCount;
+        const drawRight = args.col === visibleColumnCount - 1 && args.row < rows.length;
+        if (drawBottom || drawRight) {
+          args.ctx.save();
+          args.ctx.fillStyle = palette.edge;
+          if (drawBottom) {
+            args.ctx.fillRect(
+              args.rect.x,
+              args.rect.y + args.rect.height - 2,
+              args.rect.width,
+              2,
+            );
+          }
+          if (drawRight) {
+            args.ctx.fillRect(
+              args.rect.x + args.rect.width - 2,
+              args.rect.y,
+              2,
+              args.rect.height,
+            );
+          }
+          args.ctx.restore();
+        }
+      }
       if (args.col === activeCellCol && args.row === activeCellRow) {
         drawActiveCellFrame(args.ctx, args.rect, palette.accent);
       }
     },
-    [activeCellCol, activeCellRow, palette.accent],
+    [
+      activeCellCol,
+      activeCellRow,
+      palette.accent,
+      palette.edge,
+      blankSheet,
+      rows.length,
+      visibleColumnCount,
+    ],
   );
 
   const onCellEdited = useCallback(
@@ -470,8 +639,14 @@ export function GlideSheet({
 
   const handleMouseMove = useCallback(
     (args: GridMouseEventArgs) => {
-      const maxRow = Math.max(0, rows.length + BUFFER_ROWS - 1);
-      const maxCol = Math.max(0, visibleColumnCount + BUFFER_COLS - 1);
+      if (args.kind === "header" && args.location[0] >= 0) {
+        const sourceCol = toSourceCol(args.location[0]);
+        setHeaderTip(columnNames[sourceCol] ? columnTitle(sourceCol, columnNames) : "");
+      } else {
+        setHeaderTip("");
+      }
+      const maxRow = Math.max(0, rowCount - 1);
+      const maxCol = Math.max(0, colCount - 1);
       if ((args.buttons & 1) === 0) {
         lastPointerRef.current = args;
         headerDragRef.current = null;
@@ -527,7 +702,7 @@ export function GlideSheet({
         }
       }
     },
-    [rows.length, visibleColumnCount, applyAxisSelection],
+    [rowCount, colCount, applyAxisSelection, toSourceCol, columnNames],
   );
 
   const handleMouseDownCapture = useCallback(
@@ -541,8 +716,8 @@ export function GlideSheet({
       }
       const pointer = lastPointerRef.current;
       if (!pointer) return;
-      const maxRow = Math.max(0, rows.length + BUFFER_ROWS - 1);
-      const maxCol = Math.max(0, visibleColumnCount + BUFFER_COLS - 1);
+      const maxRow = Math.max(0, rowCount - 1);
+      const maxCol = Math.max(0, colCount - 1);
 
       if (pointer.kind === "header") {
         if (pointer.isEdge || pointer.location[0] < 0) {
@@ -571,8 +746,14 @@ export function GlideSheet({
           isShift,
           keepSingle: false,
         };
+        const menuTop = Math.max(0, pointer.bounds.height / 2 - 15);
+        const menuBottom = menuTop + Math.min(30, pointer.bounds.height);
         const isOverMenu =
-          pointer.bounds.width > 35 && pointer.localEventX > pointer.bounds.width - 30;
+          toSourceCol(clickedCol) < columnCount &&
+          pointer.bounds.width > 35 &&
+          pointer.localEventX > pointer.bounds.width - 30 &&
+          pointer.localEventY > menuTop &&
+          pointer.localEventY < menuBottom;
         if (isOverMenu && (isShift || isMod)) {
           suppressHeaderMenuRef.current = true;
           const nextCols = isShift
@@ -620,12 +801,14 @@ export function GlideSheet({
       }
     },
     [
-      rows.length,
-      visibleColumnCount,
+      rowCount,
+      colCount,
+      columnCount,
       selectedColumns,
       selectedRows,
       selection.col,
       selection.row,
+      toSourceCol,
       toVisibleCol,
       toVisibleRow,
       applyAxisSelection,
@@ -635,8 +818,8 @@ export function GlideSheet({
   const handleGridSelectionChange = useCallback(
     (next: GridSelection) => {
       if (suppressContextSelection.current) return;
-      const maxRow = Math.max(0, rows.length + BUFFER_ROWS - 1);
-      const maxCol = Math.max(0, visibleColumnCount + BUFFER_COLS - 1);
+      const maxRow = Math.max(0, rowCount - 1);
+      const maxCol = Math.max(0, colCount - 1);
 
       const drag = headerDragRef.current;
       if (!next.current && drag) {
@@ -658,11 +841,18 @@ export function GlideSheet({
       if (
         !next.current &&
         next.rows.length >= rowCount &&
-        selectedRows.length > maxRow &&
         lastPointerRef.current?.kind === "header" &&
         lastPointerRef.current.location[0] === -1
       ) {
-        applyAxisSelection("row", []);
+        const selectedDataRows = selectedRows.filter((row) => row < sourceRowCount).length;
+        if (selectedDataRows === rows.length) {
+          applyAxisSelection("row", []);
+        } else {
+          applyAxisSelection(
+            "row",
+            Array.from({ length: rows.length }, (_, i) => i),
+          );
+        }
         return;
       }
 
@@ -751,10 +941,11 @@ export function GlideSheet({
       onRowsSelected,
       onColumnsSelected,
       rows.length,
+      sourceRowCount,
       rowCount,
-      selectedRows.length,
+      colCount,
+      selectedRows,
       columnCount,
-      visibleColumnCount,
       toSourceRow,
       toSourceCol,
       applyAxisSelection,
@@ -768,9 +959,7 @@ export function GlideSheet({
       const col = toVisibleCol(sourceCol);
       if (col < 0) continue;
       const visibleRow = toVisibleRow(sourceRow);
-      if (rowSourceIndexes && (visibleRow < 0 || !rowSourceIndexes.includes(sourceRow))) {
-        continue;
-      }
+      if (visibleRow < 0) continue;
       regions.push({
         color: key === activeSearchHit ? palette.hitCurrent : palette.hit,
         range: { x: col, y: visibleRow, width: 1, height: 1 },
@@ -778,7 +967,7 @@ export function GlideSheet({
       });
     }
     return regions;
-  }, [searchHits, activeSearchHit, toVisibleRow, toVisibleCol, rowSourceIndexes, palette]);
+  }, [searchHits, activeSearchHit, toVisibleRow, toVisibleCol, palette]);
 
   const handledScrollNonce = useRef(scrollNonce);
   useEffect(() => {
@@ -820,8 +1009,8 @@ export function GlideSheet({
   const rangeEndRow = range?.endRow;
   const rangeEndCol = range?.endCol;
   useEffect(() => {
-    const maxRow = Math.max(0, rows.length + BUFFER_ROWS - 1);
-    const maxCol = Math.max(0, visibleColumnCount + BUFFER_COLS - 1);
+    const maxRow = Math.max(0, rowCount - 1);
+    const maxCol = Math.max(0, colCount - 1);
     const col = Math.min(Math.max(0, toVisibleCol(selection.col)), maxCol);
     const row = Math.min(Math.max(0, toVisibleRow(selection.row)), maxRow);
     let rect: { x: number; y: number; width: number; height: number };
@@ -885,9 +1074,9 @@ export function GlideSheet({
     rangeStartCol,
     rangeEndRow,
     rangeEndCol,
-    rows.length,
+    rowCount,
+    colCount,
     columnCount,
-    visibleColumnCount,
     selectedRows,
     selectedColumns,
     toVisibleRow,
@@ -1008,6 +1197,64 @@ export function GlideSheet({
       );
       return;
     }
+    const visRow = Math.max(0, toVisibleRow(selection.row));
+    const visCol = Math.max(0, toVisibleCol(selection.col));
+    const visibleRange = (() => {
+      if (!range || selectedRows.length > 0 || selectedColumns.length > 0) {
+        return { startRow: visRow, startCol: visCol, endRow: visRow, endCol: visCol };
+      }
+      const norm = normalizeRange(range);
+      const sr = toVisibleRow(norm.startRow);
+      const er = toVisibleRow(norm.endRow);
+      const sc = toVisibleCol(norm.startCol);
+      const ec = toVisibleCol(norm.endCol);
+      const startRow = sr >= 0 ? sr : visRow;
+      const endRow = er >= 0 ? er : visRow;
+      const startCol = sc >= 0 ? sc : visCol;
+      const endCol = ec >= 0 ? ec : visCol;
+      return {
+        startRow: Math.min(startRow, endRow),
+        startCol: Math.min(startCol, endCol),
+        endRow: Math.max(startRow, endRow),
+        endCol: Math.max(startCol, endCol),
+      };
+    })();
+    const edgeMove = dataEdgeMove(
+      {
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+      },
+      {
+        lastRow: rows.length - 1,
+        lastCol: visibleColumnCount - 1,
+        cell: { row: visRow, col: visCol },
+        range: visibleRange,
+      },
+    );
+    if (edgeMove) {
+      event.preventDefault();
+      event.stopPropagation();
+      onRowsSelected?.([]);
+      onColumnsSelected?.([]);
+      onSelectionChange(
+        { row: toSourceRow(edgeMove.cell.row), col: toSourceCol(edgeMove.cell.col) },
+        edgeMove.range
+          ? {
+              startRow: toSourceRow(edgeMove.range.startRow),
+              startCol: toSourceCol(edgeMove.range.startCol),
+              endRow: toSourceRow(edgeMove.range.endRow),
+              endCol: toSourceCol(edgeMove.range.endCol),
+            }
+          : null,
+      );
+      if (edgeMove.scrollTo) {
+        ref.current?.scrollTo(edgeMove.scrollTo.col, edgeMove.scrollTo.row);
+      }
+      return;
+    }
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     const action =
@@ -1051,14 +1298,59 @@ export function GlideSheet({
   const rowMarkerTheme = useMemo(
     () => ({
       bgCell: palette.frame,
+      textLight: "transparent",
     }),
     [palette],
   );
+
+  const maxRowNumber = sourceRowCount + (rowCount - rows.length);
+  const markerDigits = String(Math.max(1, maxRowNumber)).length;
+  const markerWidth = Math.round(Math.max(48, markerDigits * 8 + 16) * zoom);
+  const markerFontSize = gridMarkerFontSize(zoom);
+
+  const selectedRowSet = useMemo(() => new Set(selectedRows), [selectedRows]);
+  const normalizedRange = useMemo(() => (range ? normalizeRange(range) : null), [range]);
+  const rowNumberAt = useCallback((visibleRow: number) => toSourceRow(visibleRow) + 1, [toSourceRow]);
+  const isCurrentRow = useCallback(
+    (visibleRow: number): boolean => {
+      const sourceRow = toSourceRow(visibleRow);
+      if (selectedRowSet.size > 0) return selectedRowSet.has(sourceRow);
+      if (selectedColumns.length > 0) return false;
+      if (normalizedRange) {
+        return sourceRow >= normalizedRange.startRow && sourceRow <= normalizedRange.endRow;
+      }
+      return sourceRow === selection.row;
+    },
+    [toSourceRow, selectedRowSet, selectedColumns.length, normalizedRange, selection.row],
+  );
+
+  const appendHint =
+    !blankSheet &&
+    selection.row < sourceRowCount &&
+    visibleColumnCount > 0 &&
+    sourceRowCount < MAX_GRID_ROWS
+      ? { row: rows.length, text: t("appendHint", { row: sourceRowCount + 1 }) }
+      : null;
+
+  const safeGridSelection = useMemo<GridSelection>(() => {
+    const current = gridSelection.current;
+    if (
+      current &&
+      (current.cell[1] >= rowCount ||
+        current.cell[0] >= colCount ||
+        current.range.y + current.range.height > rowCount ||
+        current.range.x + current.range.width > colCount)
+    ) {
+      return EMPTY_SELECTION;
+    }
+    return gridSelection;
+  }, [gridSelection, rowCount, colCount]);
 
   return (
     <div
       ref={containerRef}
       className="glideSheet"
+      title={headerTip || undefined}
       tabIndex={-1}
       onKeyDownCapture={handleKeyDownCapture}
       onMouseDownCapture={handleMouseDownCapture}
@@ -1074,6 +1366,7 @@ export function GlideSheet({
         theme={editorTheme}
         getRowThemeOverride={getRowThemeOverride}
         getCellContent={getCellContent}
+        drawHeader={drawHeader}
         drawCell={drawCell}
         onCellEdited={onCellEdited}
         onVisibleRegionChanged={onViewportChanged}
@@ -1087,7 +1380,7 @@ export function GlideSheet({
         headerHeight={headerHeight}
         minColumnWidth={shownColumnWidth(MIN_COLUMN_WIDTH, zoom)}
         maxColumnWidth={shownColumnWidth(MAX_COLUMN_WIDTH, zoom)}
-        rowMarkerWidth={Math.round(48 * zoom)}
+        rowMarkerWidth={markerWidth}
         keybindings={GRID_KEYBINDINGS}
         provideEditor={provideEditor}
         onFinishedEditing={handleFinishedEditing}
@@ -1101,7 +1394,7 @@ export function GlideSheet({
           );
           return false;
         }}
-        gridSelection={gridSelection}
+        gridSelection={safeGridSelection}
         onGridSelectionChange={handleGridSelectionChange}
         onColumnResizeStart={() => onColumnResizeStart?.()}
         onColumnResizeEnd={(_column, newSize, colIndex) => {
@@ -1154,7 +1447,7 @@ export function GlideSheet({
           onClear?.();
           return false;
         }}
-        rowMarkers="both"
+        rowMarkers="clickable-number"
         rowSelectionMode="auto"
         rowMarkerTheme={rowMarkerTheme}
         highlightRegions={highlightRegions}
@@ -1163,6 +1456,18 @@ export function GlideSheet({
         rangeSelect="rect"
         columnSelect="multi"
         rowSelect="multi"
+      />
+      <GridOverlay
+        viewport={viewport}
+        rowCount={rowCount}
+        dataRowCount={rows.length}
+        rowHeight={rowHeight}
+        headerHeight={headerHeight}
+        markerWidth={markerWidth}
+        fontSize={markerFontSize}
+        rowNumberAt={rowNumberAt}
+        isCurrentRow={isCurrentRow}
+        hint={appendHint}
       />
       {gapButtons.map((gap) => (
         <button

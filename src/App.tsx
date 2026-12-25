@@ -69,6 +69,9 @@ import {
   MAX_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
 } from "./lib/columnWidth";
+import { TYPE_GAP_COLS, TYPE_GAP_ROWS } from "./lib/gridExtent";
+import { headerNames } from "./lib/headerNames";
+import { numericColumns } from "./lib/numericColumns";
 import { applyTheme, resolveTheme, systemPrefersDark, type ResolvedTheme } from "./lib/theme";
 import {
   boundedIndexes,
@@ -90,10 +93,6 @@ type PendingConfirm = {
   message: string;
   fallbackFocus: HTMLElement | null;
 } | null;
-
-// How far past the data a typed value may land (rows / columns of gap).
-const TYPE_GAP_ROWS = 10_000;
-const TYPE_GAP_COLS = 1_000;
 
 export default function App() {
   const sheet = useSheet();
@@ -742,19 +741,19 @@ export default function App() {
     apply();
     setView((current) => ({ ...current, keptRows: [] }));
   };
+  const isTooFar = (row: number, col: number): boolean =>
+    row < 0 ||
+    col < 0 ||
+    row > sheet.rows.length + TYPE_GAP_ROWS ||
+    col > sheet.columnCount + TYPE_GAP_COLS ||
+    row >= MAX_GRID_ROWS ||
+    col >= MAX_GRID_COLS;
   const commitCell = (row: number, col: number, value: string, reselect: boolean) => {
     if ((sheet.rows[row]?.[col] ?? "") !== value) {
       // Typing below or right of the data fills the gap with empty rows and
       // columns, up to a limit that keeps the sheet (and its undo copies)
       // small. It used to drop the text with a message about pasting.
-      if (
-        row < 0 ||
-        col < 0 ||
-        row > sheet.rows.length + TYPE_GAP_ROWS ||
-        col > sheet.columnCount + TYPE_GAP_COLS ||
-        row >= MAX_GRID_ROWS ||
-        col >= MAX_GRID_COLS
-      ) {
+      if (isTooFar(row, col)) {
         showToast(t("toastTypeTooFar", { rows: TYPE_GAP_ROWS, cols: TYPE_GAP_COLS }));
         return;
       }
@@ -1760,6 +1759,10 @@ export default function App() {
       return;
     }
     if (ref.kind === "cell") {
+      if (isTooFar(ref.row, ref.col)) {
+        showToast(t("toastJumpTooFar", { rows: TYPE_GAP_ROWS, cols: TYPE_GAP_COLS }));
+        return;
+      }
       if (!prepareNavigation(ref.row, ref.col)) return;
       selectionState.selectCell(ref.row, ref.col, false);
       setFocusCell((current) => ({
@@ -1770,6 +1773,10 @@ export default function App() {
       return;
     }
     const range = normalizeRange(ref);
+    if (isTooFar(range.startRow, range.startCol)) {
+      showToast(t("toastJumpTooFar", { rows: TYPE_GAP_ROWS, cols: TYPE_GAP_COLS }));
+      return;
+    }
     if (!prepareNavigation(range.startRow, range.startCol, range.endRow, range.endCol)) return;
     selectionState.selectRange(range);
     setFocusCell((current) => ({
@@ -2041,6 +2048,19 @@ export default function App() {
       ),
     [workspace.documents, workspace.activeId, sheet.meta],
   );
+  const columnNames = useMemo(() => headerNames(sheet.rows, headerRow), [sheet.rows, headerRow]);
+  const rightAlignedColumns = useMemo(
+    () => numericColumns(sheet.rows, sheet.columnCount, headerRow),
+    [sheet.rows, sheet.columnCount, headerRow],
+  );
+  const formulaColumnLabel =
+    selectedRows.length === 0 &&
+    selectedColumns.length === 0 &&
+    (!selectionState.range ||
+      (selectionState.range.startRow === selectionState.range.endRow &&
+        selectionState.range.startCol === selectionState.range.endCol))
+      ? (columnNames[selectionState.selection.col] ?? "")
+      : "";
   const formulaResetKey = `${workspace.activeId}:${loadNonce}`;
 
   return (
@@ -2129,6 +2149,7 @@ export default function App() {
             row={selectionState.selection.row}
             col={selectionState.selection.col}
             reference={selectedReference}
+            columnLabel={formulaColumnLabel}
             value={currentValue}
             resetKey={formulaResetKey}
             onCommit={(row, col, value, reselect) => commitCell(row, col, value, reselect)}
@@ -2186,6 +2207,9 @@ export default function App() {
             theme={effectiveTheme}
             zebra={settings.zebra}
             headerHighlight={settings.headerHighlight}
+            headerRow={headerRow}
+            columnNames={columnNames}
+            rightAlignedColumns={rightAlignedColumns}
             freezeColumns={columnSourceIndexes.filter((c) => c < view.freezeColumns).length}
             zoom={settings.zoom}
             onEdit={editCell}

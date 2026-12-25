@@ -6,6 +6,7 @@ type FormulaBarProps = {
   row: number;
   col: number;
   reference: string;
+  columnLabel?: string;
   value: string;
   resetKey?: string;
   onCommit: (row: number, col: number, value: string, reselect: boolean) => void;
@@ -18,6 +19,7 @@ export function FormulaBar({
   row,
   col,
   reference,
+  columnLabel,
   value,
   resetKey,
   onCommit,
@@ -67,45 +69,52 @@ export function FormulaBar({
 
   return (
     <section className="formulaBar" aria-label={t("formulaInput")}>
-      <input
-        className={`formulaBar__reference${refInvalid ? " formulaBar__reference--invalid" : ""}`}
-        aria-label={t("nameBox")}
-        value={refDraft}
-        onFocus={() => {
-          refFocused.current = true;
-          setRefInvalid(false);
-        }}
-        onChange={(event) => {
-          setRefDraft(event.target.value);
-          setRefInvalid(false);
-        }}
-        onBlur={() => {
-          refFocused.current = false;
-          setRefDraft(reference);
-          setRefInvalid(false);
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.key === "Enter") {
-            event.preventDefault();
-            const parsed = parseCellRef(refDraft);
-            if (!parsed) {
-              setRefInvalid(true);
-              return;
-            }
+      <label className="formulaBar__place">
+        <input
+          className={`formulaBar__reference${refInvalid ? " formulaBar__reference--invalid" : ""}`}
+          aria-label={t("nameBox")}
+          value={refDraft}
+          onFocus={() => {
+            refFocused.current = true;
             setRefInvalid(false);
-            onJump?.(parsed);
-            event.currentTarget.blur();
-            onDone?.();
-          }
-          if (event.key === "Escape") {
+          }}
+          onChange={(event) => {
+            setRefDraft(event.target.value);
+            setRefInvalid(false);
+          }}
+          onBlur={() => {
+            refFocused.current = false;
             setRefDraft(reference);
             setRefInvalid(false);
-            event.currentTarget.blur();
-            onDone?.();
-          }
-        }}
-      />
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              const parsed = parseCellRef(refDraft);
+              if (!parsed) {
+                setRefInvalid(true);
+                return;
+              }
+              setRefInvalid(false);
+              onJump?.(parsed);
+              event.currentTarget.blur();
+              onDone?.();
+            }
+            if (event.key === "Escape") {
+              setRefDraft(reference);
+              setRefInvalid(false);
+              event.currentTarget.blur();
+              onDone?.();
+            }
+          }}
+        />
+        {columnLabel ? (
+          <span className="formulaBar__columnName" aria-hidden="true" title={columnLabel}>
+            {columnLabel}
+          </span>
+        ) : null}
+      </label>
       {/* A textarea, not an input: an input strips line breaks, so editing a
           multi-line cell here used to join its lines. Enter commits;
           Shift+Enter or Alt+Enter adds a line break. */}

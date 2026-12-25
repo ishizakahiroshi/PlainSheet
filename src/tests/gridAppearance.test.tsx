@@ -97,9 +97,11 @@ describe("GlideSheet appearance", () => {
     const ctxB2 = {
       save: vi.fn(),
       restore: vi.fn(),
+      fillRect: vi.fn(),
       setLineDash: vi.fn(),
       strokeRect: vi.fn(),
       lineWidth: 0,
+      fillStyle: "",
       strokeStyle: "",
     };
     drawCell(
@@ -116,9 +118,11 @@ describe("GlideSheet appearance", () => {
     const ctxA1 = {
       save: vi.fn(),
       restore: vi.fn(),
+      fillRect: vi.fn(),
       setLineDash: vi.fn(),
       strokeRect: vi.fn(),
       lineWidth: 0,
+      fillStyle: "",
       strokeStyle: "",
     };
     drawCell(

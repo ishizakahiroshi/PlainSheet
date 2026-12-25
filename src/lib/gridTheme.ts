@@ -9,6 +9,7 @@ export type GridPalette = {
   textMuted: string;
   divider: string;
   line: string;
+  edge: string;
   hover: string;
   pressed: string;
   accent: string;
@@ -30,6 +31,7 @@ export const GRID_PALETTES: Record<ThemeMode, GridPalette> = {
     textMuted: "#55606f",
     divider: "#cfd8e3",
     line: "#dfe6ee",
+    edge: "#728094",
     hover: "#e2e8ef",
     pressed: "#d3dce6",
     accent: "#1d6ed8",
@@ -49,6 +51,7 @@ export const GRID_PALETTES: Record<ThemeMode, GridPalette> = {
     textMuted: "#aab5c2",
     divider: "#3b4654",
     line: "#2b343e",
+    edge: "#748294",
     hover: "#2d3844",
     pressed: "#3b4654",
     accent: "#66a6ff",
@@ -70,6 +73,7 @@ export const GRID_PALETTE_VARIABLES: Record<keyof GridPalette, string> = {
   textMuted: "--text-muted",
   divider: "--border",
   line: "--grid-line",
+  edge: "--input-border",
   hover: "--hover",
   pressed: "--pressed",
   accent: "--accent",

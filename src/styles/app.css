@@ -270,16 +270,40 @@ button:disabled {
   padding: 0;
 }
 
+.formulaBar__place {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  width: 180px;
+  border-right: 1px solid var(--border);
+}
+
 .formulaBar__reference {
-  width: 132px;
+  flex: 1;
+  min-width: 0;
   padding: 0 12px;
   border: 0;
-  border-right: 1px solid var(--border);
   border-radius: 0;
   background: var(--surface);
   color: var(--text);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+}
+
+.formulaBar__columnName {
+  flex: 0 1 auto;
+  align-self: center;
+  max-width: 84px;
+  padding-right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.formulaBar__place:focus-within .formulaBar__columnName {
+  display: none;
 }
 
 .formulaBar__reference:focus-visible {
@@ -1010,6 +1034,41 @@ button:disabled {
 }
 .visibilityBar button {
   font-size: 12px;
+}
+
+.glideSheet__rowNumbers {
+  position: absolute;
+  left: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.glideSheet__rowNumber {
+  position: absolute;
+  right: 8px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.glideSheet__rowNumber--current {
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.glideSheet__rowNumber--outside {
+  opacity: 0.65;
+}
+
+.glideSheet__hint {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .glideSheet__gap {
