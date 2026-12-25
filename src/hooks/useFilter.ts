@@ -11,7 +11,29 @@ export type VisibleRow = {
 
 export type FilterOptions = {
   headerRow?: boolean;
+  keptRows?: readonly number[];
 };
+
+export function rowMatchesFilters(
+  values: readonly CellValue[],
+  sourceIndex: number,
+  filters: FilterMap,
+  options?: FilterOptions,
+): boolean {
+  if (options?.headerRow && sourceIndex === 0) {
+    return true;
+  }
+  for (const [col, allowed] of filters) {
+    if (allowed.size === 0) {
+      return false;
+    }
+    const cell = values[col] ?? "";
+    if (!allowed.has(cell)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function applyFilters(
   rows: CellValue[][],
@@ -22,23 +44,14 @@ export function applyFilters(
     return rows.map((values, sourceIndex) => ({ sourceIndex, values }));
   }
 
+  const kept = options?.keptRows?.length ? new Set(options.keptRows) : null;
   return rows
     .map((values, sourceIndex) => ({ sourceIndex, values }))
-    .filter(({ sourceIndex, values }) => {
-      if (options?.headerRow && sourceIndex === 0) {
-        return true;
-      }
-      for (const [col, allowed] of filters) {
-        if (allowed.size === 0) {
-          return false;
-        }
-        const cell = values[col] ?? "";
-        if (!allowed.has(cell)) {
-          return false;
-        }
-      }
-      return true;
-    });
+    .filter(
+      ({ sourceIndex, values }) =>
+        rowMatchesFilters(values, sourceIndex, filters, options) ||
+        (kept?.has(sourceIndex) ?? false),
+    );
 }
 
 export function uniqueColumnValues(
@@ -64,6 +77,7 @@ export function uniqueColumnValues(
 export function useFilter(options?: FilterOptions) {
   const [filters, setFilters] = useState<FilterMap>(() => new Map());
   const headerRow = options?.headerRow ?? false;
+  const keptRows = options?.keptRows;
 
   const setColumnFilter = useCallback((colIndex: number, allowed: Set<string> | null) => {
     setFilters((current) => {
@@ -89,9 +103,15 @@ export function useFilter(options?: FilterOptions) {
 
   const hasFilters = filters.size > 0;
 
-  const getVisibleRows = useCallback(
-    (rows: CellValue[][]) => applyFilters(rows, filters, { headerRow }),
+  const matchesFilters = useCallback(
+    (values: readonly CellValue[], sourceIndex: number) =>
+      rowMatchesFilters(values, sourceIndex, filters, { headerRow }),
     [filters, headerRow],
+  );
+
+  const getVisibleRows = useCallback(
+    (rows: CellValue[][]) => applyFilters(rows, filters, { headerRow, keptRows }),
+    [filters, headerRow, keptRows],
   );
 
   return useMemo(
@@ -102,7 +122,8 @@ export function useFilter(options?: FilterOptions) {
       clearAll,
       restore,
       getVisibleRows,
+      matchesFilters,
     }),
-    [filters, hasFilters, setColumnFilter, clearAll, getVisibleRows, restore],
+    [filters, hasFilters, setColumnFilter, clearAll, getVisibleRows, matchesFilters, restore],
   );
 }

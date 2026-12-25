@@ -27,6 +27,7 @@ import { Toolbar } from "./components/Toolbar";
 import { parseClipboardText, clipboardTsv, normalizeRange } from "./lib/clipboard";
 import { confirmDiscard } from "./lib/confirm";
 import { setLocale, t } from "./lib/i18n";
+import { nearestVisibleRow, updateKeptRows } from "./lib/keptRows";
 import { commitOpenEditor } from "./lib/openEditor";
 import { parseCellRef } from "./lib/cellref";
 import { sortRows, type SortDirection } from "./lib/sort";
@@ -84,7 +85,7 @@ export default function App() {
   const history = useHistory();
   const workspace = useDocuments();
   const { settings, update: updateSettings } = useSettings();
-  const filter = useFilter({ headerRow: settings.useHeaderRow });
+  const headerRow = settings.useHeaderRow;
   const [loadNonce, setLoadNonce] = useState(0);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
@@ -145,6 +146,7 @@ export default function App() {
     ...emptyView(),
     freezeColumns: settings.freezeColumns,
   }));
+  const filter = useFilter({ headerRow, keptRows: view.keptRows });
   const viewRef = useRef(view);
   const selectedRowsRef = useRef(selectedRows),
     selectedColumnsRef = useRef(selectedColumns);
@@ -507,6 +509,19 @@ export default function App() {
   );
   const displayRows = useMemo(() => visibleRows.map((row) => row.values), [visibleRows]);
   const rowSourceIndexes = useMemo(() => visibleRows.map((row) => row.sourceIndex), [visibleRows]);
+  const unmatchedKeptRows = useMemo(() => {
+    if (!filter.hasFilters || !view.keptRows?.length) {
+      return [];
+    }
+    const hidden = new Set(view.hiddenRows);
+    return view.keptRows.filter(
+      (row) =>
+        row >= 0 &&
+        row < sheet.rows.length &&
+        !hidden.has(row) &&
+        !filter.matchesFilters(sheet.rows[row]!, row),
+    );
+  }, [filter, sheet.rows, view.keptRows, view.hiddenRows]);
   const activeFilterColumns = useMemo(
     () => [...filter.filters.keys()].sort((a, b) => a - b),
     [filter.filters],
@@ -537,7 +552,7 @@ export default function App() {
     const current = selectionState.selection;
     const row =
       current.row < sheet.rows.length && !visibleRows.has(current.row)
-        ? (rowSourceIndexes[0] ?? sheet.rows.length)
+        ? nearestVisibleRow(current.row, rowSourceIndexes, sheet.rows.length, headerRow)
         : current.row;
     const col =
       current.col < sheet.columnCount && !visibleColumns.has(current.col)
@@ -559,6 +574,7 @@ export default function App() {
     selectionState.selection.col,
     selectedRows,
     selectedColumns,
+    headerRow,
   ]);
 
   const filteredRowSet = useMemo(
@@ -637,6 +653,29 @@ export default function App() {
       filter.restore(entry.view.filters);
     }
   };
+  const keepEditedRows = (changes: readonly { row: number; values: readonly CellValue[] }[]) => {
+    if (!filter.hasFilters || changes.length === 0) return;
+    const evaluated = changes.map(({ row, values }) => ({
+      row,
+      matches: filter.matchesFilters(values, row),
+    }));
+    setView((current) => {
+      const previous = current.keptRows ?? [];
+      const next = updateKeptRows(previous, evaluated);
+      if (
+        next.length === previous.length &&
+        next.every((value, index) => value === previous[index])
+      ) {
+        return current;
+      }
+      return { ...current, keptRows: next };
+    });
+  };
+  const changeFilter = (apply: () => void) => {
+    recordBeforeChange();
+    apply();
+    setView((current) => ({ ...current, keptRows: [] }));
+  };
   const commitCell = (row: number, col: number, value: string, reselect: boolean) => {
     if ((sheet.rows[row]?.[col] ?? "") !== value) {
       // Typing below or right of the data fills the gap with empty rows and
@@ -666,6 +705,21 @@ export default function App() {
       }
       recordBeforeChange();
       sheet.updateCell(row, col, value);
+      const nextRow = [...(sheet.rows[row] ?? [])];
+      while (nextRow.length < col) {
+        nextRow.push("");
+      }
+      nextRow[col] = value;
+      if (row < sheet.rows.length) {
+        keepEditedRows([{ row, values: nextRow }]);
+      } else {
+        const added: { row: number; values: readonly CellValue[] }[] = [];
+        for (let index = sheet.rows.length; index < row; index += 1) {
+          added.push({ row: index, values: [] });
+        }
+        added.push({ row, values: nextRow });
+        keepEditedRows(added);
+      }
     }
     if (reselect) {
       selectionState.selectCell(row, col, false);
@@ -880,10 +934,13 @@ export default function App() {
     nextView: SheetView,
     rowCount = sheet.rows.length,
     columnCount = sheet.columnCount,
+    shownRows?: Set<number>,
   ): Selection => {
-    const filteredRows = filter.hasFilters
-      ? new Set(filter.getVisibleRows(sheet.rows).map((row) => row.sourceIndex))
-      : null;
+    const filteredRows =
+      shownRows ??
+      (filter.hasFilters
+        ? new Set(filter.getVisibleRows(sheet.rows).map((row) => row.sourceIndex))
+        : null);
     const choose = (
       index: number,
       count: number,
@@ -913,6 +970,10 @@ export default function App() {
       ...currentView,
       hiddenRows: axis === "row" ? remap(view.hiddenRows) : view.hiddenRows,
       hiddenColumns: axis === "column" ? remap(view.hiddenColumns) : view.hiddenColumns,
+      keptRows:
+        axis === "row"
+          ? remap(view.keptRows ?? []).sort((a, b) => a - b)
+          : view.keptRows,
     };
     if (axis === "column") {
       // Structural edits with active filters are blocked; empty filter indices cannot drift.
@@ -939,12 +1000,17 @@ export default function App() {
           Math.max(0, order.length - 1),
         ),
     };
+    const shownRows =
+      axis === "row" && filter.hasFilters
+        ? new Set(remap(filter.getVisibleRows(sheet.rows).map((row) => row.sourceIndex)))
+        : undefined;
     selectionState.setSelection(
       visibleSelection(
         nextSelection,
         nextView,
         axis === "row" ? Math.max(1, order.length) : sheet.rows.length,
         axis === "column" ? Math.max(1, order.length) : sheet.columnCount,
+        shownRows,
       ),
     );
     setSelectedRows(
@@ -1151,7 +1217,7 @@ export default function App() {
   };
   const applySort = (col: number, direction: SortDirection) => {
     if (!guardMenu()) return;
-    const sorted = sortRows(sheet.rows, col, direction, { headerRow: settings.useHeaderRow });
+    const sorted = sortRows(sheet.rows, col, direction, { headerRow });
     if (JSON.stringify(sorted) === JSON.stringify(sheet.rows)) return;
     // Stable per-value queues preserve duplicate row identity in linear time
     // after sorting, without repeated full-row searches or array splices.
@@ -1221,7 +1287,6 @@ export default function App() {
     if (!pending) {
       if (!search.pending && activeSearchIndex !== 0 && activeSearchIndex >= searchHits.length) {
         setActiveSearchIndex(0);
-        setSearchScrollNonce((nonce) => nonce + 1);
       }
       return;
     }
@@ -1336,6 +1401,7 @@ export default function App() {
     };
     selectionState.selectCell(hit.row, hit.col, false);
     sheet.replaceRows(next, true, false);
+    keepEditedRows([{ row: hit.row, values: next[hit.row]! }]);
   };
 
   const applyReplaceResult = (result: ReplaceResult) => {
@@ -1442,13 +1508,21 @@ export default function App() {
     if (ref.kind === "cell") {
       if (!prepareNavigation(ref.row, ref.col)) return;
       selectionState.selectCell(ref.row, ref.col, false);
-      setFocusCell({ row: ref.row, col: ref.col, nonce: Date.now() });
+      setFocusCell((current) => ({
+        row: ref.row,
+        col: ref.col,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
       return;
     }
     const range = normalizeRange(ref);
     if (!prepareNavigation(range.startRow, range.startCol, range.endRow, range.endCol)) return;
     selectionState.selectRange(range);
-    setFocusCell({ row: range.startRow, col: range.startCol, nonce: Date.now() });
+    setFocusCell((current) => ({
+      row: range.startRow,
+      col: range.startCol,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
   };
 
   const adjustZoom = (delta: number) => {
@@ -1653,8 +1727,7 @@ export default function App() {
             label: t("filterClear"),
             action: () => {
               if (!guardMenu()) return;
-              recordBeforeChange();
-              filter.setColumnFilter(col, null);
+              changeFilter(() => filter.setColumnFilter(col, null));
             },
             reason: !indexes.length ? t("virtualTarget") : undefined,
           },
@@ -1793,6 +1866,7 @@ export default function App() {
             rows={displayRows}
             rowSourceIndexes={rowSourceIndexes}
             filteredColumns={activeFilterColumns}
+            keptRows={unmatchedKeptRows}
             sourceRowCount={sheet.rows.length}
             columnSourceIndexes={columnSourceIndexes}
             selectedRows={selectedRows}
@@ -1916,9 +1990,12 @@ export default function App() {
         selectedColumnIndexes={selectedColumns}
         visibleRowCount={filter.hasFilters ? rowSourceIndexes.length : undefined}
         filteredColumns={activeFilterColumns}
-        onClearFilters={() => {
+        onClearFilters={() => changeFilter(filter.clearAll)}
+        keptRowCount={unmatchedKeptRows.length}
+        onRefilter={() => {
           recordBeforeChange();
-          filter.clearAll();
+          setView((current) => ({ ...current, keptRows: [] }));
+          focusGrid();
         }}
         meta={sheet.meta}
         zoom={settings.zoom}
@@ -1936,11 +2013,8 @@ export default function App() {
         state={filterPopover}
         rows={sheet.rows}
         selected={columnFilterSelected}
-        headerRow={settings.useHeaderRow}
-        onApply={(col, allowed) => {
-          recordBeforeChange();
-          filter.setColumnFilter(col, allowed);
-        }}
+        headerRow={headerRow}
+        onApply={(col, allowed) => changeFilter(() => filter.setColumnFilter(col, allowed))}
         onClose={() => setFilterPopover(null)}
       />
       <ConfirmDialog
@@ -1965,7 +2039,7 @@ export default function App() {
         omitEmptyCells={sheet.meta.omitEmptyCells}
         theme={settings.theme}
         locale={settings.locale}
-        useHeaderRow={settings.useHeaderRow}
+        useHeaderRow={headerRow}
         onEncodingChange={(encoding) =>
           sheet.setMeta({ encoding, dirty: true, settingsChanged: true })
         }

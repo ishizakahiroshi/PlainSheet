@@ -121,12 +121,16 @@ export type SheetView = {
   hiddenColumns: number[];
   freezeColumns: number;
   filters: [number, string[]][];
+  // Source row indices kept visible right after an edit made them stop
+  // matching the active filter, in ascending order.
+  keptRows?: number[];
 };
 export const emptyView = (): SheetView => ({
   hiddenRows: [],
   hiddenColumns: [],
   freezeColumns: 0,
   filters: [],
+  keptRows: [],
 });
 
 export type ColumnWidthMap = Record<number, number>;

@@ -123,6 +123,7 @@ export function cloneHistoryEntry(entry: HistoryEntry): HistoryEntry {
           hiddenRows: [...entry.view.hiddenRows],
           hiddenColumns: [...entry.view.hiddenColumns],
           filters: entry.view.filters.map(([c, values]) => [c, [...values]]),
+          keptRows: [...(entry.view.keptRows ?? [])],
         }
       : undefined,
   };

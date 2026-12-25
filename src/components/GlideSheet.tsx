@@ -39,6 +39,7 @@ type GlideSheetProps = {
   /** Optional mapping from visible row index → source row index (filter mode). */
   rowSourceIndexes?: number[] | null;
   filteredColumns?: readonly number[];
+  keptRows?: readonly number[];
   columnCount: number;
   sourceRowCount?: number;
   columnSourceIndexes?: number[];
@@ -166,6 +167,7 @@ export function GlideSheet({
   rows,
   rowSourceIndexes,
   filteredColumns = [],
+  keptRows = [],
   columnCount,
   sourceRowCount = rows.length,
   columnSourceIndexes,
@@ -353,22 +355,32 @@ export function GlideSheet({
     };
   }, [theme, fontSize]);
 
+  const keptRowSet = useMemo(() => new Set(keptRows), [keptRows]);
+
   const getRowThemeOverride = useCallback(
     (row: number): Partial<Theme> | undefined => {
-      if (headerHighlight && toSourceRow(row) === 0) {
-        return {
+      const sourceRow = toSourceRow(row);
+      let override: Partial<Theme> | undefined;
+      if (headerHighlight && sourceRow === 0) {
+        override = {
           bgCell: theme === "dark" ? "#2d3844" : "#dde5ee",
           textDark: theme === "dark" ? "#edf2f7" : "#18212f",
         };
-      }
-      if (zebra && row % 2 === 1) {
-        return {
+      } else if (zebra && row % 2 === 1) {
+        override = {
           bgCell: theme === "dark" ? "#14191f" : "#f3f6f9",
         };
       }
-      return undefined;
+      if (keptRowSet.has(sourceRow)) {
+        const palette = theme === "dark" ? DARK_THEME : LIGHT_THEME;
+        return {
+          ...override,
+          textDark: palette.textMedium,
+        };
+      }
+      return override;
     },
-    [headerHighlight, zebra, theme, toSourceRow],
+    [headerHighlight, zebra, theme, toSourceRow, keptRowSet],
   );
 
   const getCellContent = useCallback(
@@ -764,7 +776,12 @@ export function GlideSheet({
     return regions;
   }, [searchHits, activeSearchHit, toVisibleRow, toVisibleCol, rowSourceIndexes]);
 
+  const handledScrollNonce = useRef(scrollNonce);
   useEffect(() => {
+    if (handledScrollNonce.current === scrollNonce) {
+      return;
+    }
+    handledScrollNonce.current = scrollNonce;
     const hit = activeHitRef.current;
     if (!hit) {
       return;
@@ -774,17 +791,19 @@ export function GlideSheet({
     const row = toVisibleRow(sourceRow);
     if (row < 0 || col < 0) return;
     ref.current?.scrollTo(col, row);
-  }, [scrollNonce, toVisibleRow, toVisibleCol]);
+  }, [scrollNonce]);
 
+  const handledFocusNonce = useRef(focusCell?.nonce);
   useEffect(() => {
-    if (!focusCell) {
+    if (!focusCell || handledFocusNonce.current === focusCell.nonce) {
       return;
     }
+    handledFocusNonce.current = focusCell.nonce;
     const row = toVisibleRow(focusCell.row);
     const col = toVisibleCol(focusCell.col);
     if (row < 0 || col < 0) return;
     ref.current?.scrollTo(col, row);
-  }, [focusCell?.nonce, focusCell?.row, focusCell?.col, toVisibleRow, toVisibleCol]);
+  }, [focusCell?.nonce]);
 
   useEffect(() => {
     if (focusNonce > 0) {

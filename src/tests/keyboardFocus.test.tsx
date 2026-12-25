@@ -276,7 +276,7 @@ describe("filter list", () => {
         allowOverlay: true,
       }),
     );
-    expect(readCell(0, 1)).toBe("");
+    expect(readCell(0, 1)).toBe("c");
 
     await openMenu();
     fireEvent.click(

@@ -14,6 +14,8 @@ type StatusBarProps = {
   visibleRowCount?: number;
   filteredColumns?: readonly number[];
   onClearFilters?: () => void;
+  keptRowCount?: number;
+  onRefilter?: () => void;
   meta: SheetMeta;
   zoom?: number;
   // Rows and columns shown on screen. A selection spans hidden and filtered-out
@@ -46,6 +48,8 @@ export function StatusBar({
   visibleRowCount,
   filteredColumns,
   onClearFilters,
+  keptRowCount,
+  onRefilter,
   meta,
   zoom,
   isRowVisible,
@@ -138,6 +142,16 @@ export function StatusBar({
           onClick={onClearFilters}
         >
           {filteredLabel} ×
+        </button>
+      ) : null}
+      {keptRowCount && keptRowCount > 0 ? (
+        <button
+          className="statusBar__filter"
+          type="button"
+          title={t("refilter")}
+          onClick={onRefilter}
+        >
+          {`${t("keptRows", { count: keptRowCount })} / ${t("refilter")}`}
         </button>
       ) : null}
       <span>{t("selectedRange", { rows: selectedRows, cols: selectedCols })}</span>
