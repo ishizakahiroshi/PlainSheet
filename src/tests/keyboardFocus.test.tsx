@@ -263,7 +263,7 @@ describe("filter list", () => {
     showOpenFilePicker.mockResolvedValue([csvHandle("a,1\nb,2\nc,3\n")]);
     await openSheet();
     await openMenu();
-    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter by A/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "c" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
 
@@ -280,7 +280,7 @@ describe("filter list", () => {
 
     await openMenu();
     fireEvent.click(
-      within(screen.getByRole("menu")).getByRole("menuitem", { name: "Edit filter" }),
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Edit the filter on A/ }),
     );
     expect(screen.getByRole("checkbox", { name: "c" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
@@ -292,7 +292,7 @@ describe("filter list", () => {
     await openSheet();
     act(() => screen.getByTestId("canvas-boundary").focus());
     await openMenu();
-    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Filter" }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter by A/ }));
     const list = screen.getByRole("dialog", { name: "Filter" });
     const search = within(list).getByRole("searchbox");
     expect(search).toHaveFocus();

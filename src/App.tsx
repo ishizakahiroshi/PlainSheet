@@ -5,8 +5,8 @@ import {
   ContextMenu,
   type ContextMenuKind,
   type ContextMenuState,
-  type ContextAction,
 } from "./components/ContextMenu";
+import type { MenuCloseReason } from "./components/MenuList";
 import { EmptyState } from "./components/EmptyState";
 import { EncodingChoiceDialog } from "./components/EncodingChoiceDialog";
 import { FilterPopover, type FilterPopoverState } from "./components/FilterPopover";
@@ -76,8 +76,11 @@ import {
   MIN_COLUMN_WIDTH,
 } from "./lib/columnWidth";
 import { TYPE_GAP_COLS, TYPE_GAP_ROWS } from "./lib/gridExtent";
-import { headerNames } from "./lib/headerNames";
+import { buildContextMenu, type MenuActionId } from "./lib/contextMenuEntries";
+import { shortText } from "./lib/filterChoice";
+import { columnTitle, headerNames } from "./lib/headerNames";
 import { numericColumns } from "./lib/numericColumns";
+import { insertLabel, targetName, type TargetAxis } from "./lib/targetLabels";
 import { applyTheme, resolveTheme, systemPrefersDark, type ResolvedTheme } from "./lib/theme";
 import {
   boundedIndexes,
@@ -115,7 +118,6 @@ export default function App() {
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
   const [filterPopover, setFilterPopover] = useState<FilterPopoverState>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
-  const contextOriginRef = useRef<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ message: string; action?: NoticeAction } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -879,8 +881,14 @@ export default function App() {
     x: number,
     y: number,
   ) => {
-    contextOriginRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = document.activeElement;
+    const origin =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !active.closest(".menu") &&
+      !active.closest(".filterPopover")
+        ? active
+        : null;
     const target = liveTarget({ kind, row, col });
     if (target.kind === "row") {
       setSelectedRows(target.selectionIndexes);
@@ -912,6 +920,7 @@ export default function App() {
       target,
       documentId: workspace.activeId,
       revision: revision.current.value,
+      origin,
     });
   };
   const copySelection = async (target = actionTarget()) => {
@@ -1273,7 +1282,7 @@ export default function App() {
             ranges: targetRanges(indexes, axis === "column"),
           });
     setPendingConfirm({
-      fallbackFocus: contextMenu ? contextOriginRef.current : null,
+      fallbackFocus: contextMenu ? contextMenu.origin : null,
       message,
       action: () => {
         if (!validSnapshot(id, rev)) {
@@ -1500,16 +1509,24 @@ export default function App() {
       action: () => void file.saveAs(),
     },
   ];
+  const columnNames = useMemo(() => headerNames(sheet.rows, headerRow), [sheet.rows, headerRow]);
+  const labelIndexes = (axis: TargetAxis, target: SelectionTarget): number[] => {
+    const indexes = axisIndexes(axis, target);
+    if (indexes.length > 0) return indexes;
+    if (target.kind === axis && target.selectionIndexes.length > 0) return target.selectionIndexes;
+    return [axis === "row" ? target.anchor.row : target.anchor.col];
+  };
   const rowMenu = (): readonly MenuEntry[] => {
     const target = liveTarget();
     const indexes = axisIndexes("row", target);
-    const deleteIndexes = axisIndexes("row", bulkTarget(target));
+    const insertCount = Math.max(1, indexes.length);
+    const deleteTarget = targetName("row", labelIndexes("row", bulkTarget(target)));
     const insertReason = structuralReason("row", indexes, true);
     return [
       {
         kind: "item",
         id: "row-above",
-        label: t("insertRowAbove"),
+        label: insertLabel("row", "before", insertCount),
         reason: insertReason,
         action: () => {
           insertRow(0, true);
@@ -1519,7 +1536,7 @@ export default function App() {
       {
         kind: "item",
         id: "row-below",
-        label: t("insertRowBelow"),
+        label: insertLabel("row", "after", insertCount),
         reason: insertReason,
         action: () => {
           insertRow(1, true);
@@ -1530,7 +1547,7 @@ export default function App() {
       {
         kind: "item",
         id: "row-delete",
-        label: t("deleteSelectedRows", { count: deleteIndexes.length }),
+        label: t("menuDelete", { target: deleteTarget }),
         danger: true,
         reason: deleteReason("row", target),
         action: deleteRowWithConfirm,
@@ -1540,12 +1557,14 @@ export default function App() {
   const columnMenu = (): readonly MenuEntry[] => {
     const target = liveTarget();
     const indexes = axisIndexes("column", target);
+    const insertCount = Math.max(1, indexes.length);
+    const deleteTarget = targetName("column", labelIndexes("column", target));
     const insertReason = structuralReason("column", indexes, true);
     return [
       {
         kind: "item",
         id: "column-left",
-        label: t("insertColLeft"),
+        label: insertLabel("column", "before", insertCount),
         reason: insertReason,
         action: () => {
           insertColumn(0, true);
@@ -1555,7 +1574,7 @@ export default function App() {
       {
         kind: "item",
         id: "column-right",
-        label: t("insertColRight"),
+        label: insertLabel("column", "after", insertCount),
         reason: insertReason,
         action: () => {
           insertColumn(1, true);
@@ -1581,7 +1600,7 @@ export default function App() {
       {
         kind: "item",
         id: "column-delete",
-        label: t("deleteSelectedColumns", { count: indexes.length }),
+        label: t("menuDelete", { target: deleteTarget }),
         danger: true,
         reason: deleteReason("column", target),
         action: deleteColumnWithConfirm,
@@ -1589,7 +1608,10 @@ export default function App() {
     ];
   };
   const sortMenu = (): readonly MenuEntry[] => [
-    { kind: "note", text: t("columnLabel", { column: columnName(currentColumn) }) },
+    {
+      kind: "note",
+      text: t("columnLabel", { column: shortText(columnTitle(currentColumn, columnNames)) }),
+    },
     {
       kind: "item",
       id: "sort-asc",
@@ -2074,13 +2096,6 @@ export default function App() {
     : null;
 
   const menuTarget = contextMenu?.target;
-  const menuCount = menuTarget
-    ? menuTarget.kind === "row"
-      ? menuTarget.rowTargets.length
-      : menuTarget.kind === "column"
-        ? menuTarget.columnTargets.length
-        : menuTarget.rows.length * menuTarget.columns.length
-    : 0;
   const menuHeading =
     menuTarget?.kind === "row"
       ? t("selectionRows", { count: menuTarget.selectionIndexes.length })
@@ -2090,129 +2105,218 @@ export default function App() {
             rows: menuTarget?.rows.length ?? 0,
             cols: menuTarget?.columns.length ?? 0,
           });
-  const menuDetail = menuTarget
-    ? t("targetDetail", {
-        rows:
-          targetRanges(menuTarget.kind === "row" ? menuTarget.selectionIndexes : menuTarget.rows) ||
-          "—",
-        cols:
-          targetRanges(
-            menuTarget.kind === "column" ? menuTarget.selectionIndexes : menuTarget.columns,
-            true,
-          ) || "—",
-      })
-    : "";
-  const menuItems: ContextAction[] = [];
-  if (menuTarget) {
-    const add = (label: string, action: () => void, reason?: string, count = menuCount) =>
-      menuItems.push({ label: t("targetCount", { action: label, count }), action, reason });
-    add(t("cut"), () => void cutSelection(menuTarget), contentReason(menuTarget));
-    add(
-      t("copy"),
-      () => void copySelection(menuTarget),
-      !menuTarget.rows.length || !menuTarget.columns.length ? t("virtualTarget") : undefined,
-    );
-    add(t("paste"), () => void pasteClipboard(menuTarget), pasteReason(menuTarget));
-    add(t("clearCells"), () => clearSelectedCells(menuTarget), contentReason(menuTarget));
-    const axis = menuTarget.kind === "column" ? "column" : "row";
-    const indexes = axisIndexes(axis, menuTarget),
-      deleteIndexes = axis === "row" ? axisIndexes("row", bulkTarget(menuTarget)) : indexes,
-      reason = structuralReason(axis, indexes);
-    add(
-      t(axis === "row" ? "insertRowAbove" : "insertColLeft"),
-      () => insertAxis(axis, 0),
-      structuralReason(axis, indexes, true),
-      Math.max(1, indexes.length),
-    );
-    add(
-      t(axis === "row" ? "insertRowBelow" : "insertColRight"),
-      () => insertAxis(axis, 1),
-      structuralReason(axis, indexes, true),
-      Math.max(1, indexes.length),
-    );
-    add(
-      t(axis === "row" ? "deleteRow" : "deleteCol"),
-      () => deleteAxisWithConfirm(axis),
-      deleteReason(axis, menuTarget),
-      deleteIndexes.length,
-    );
-    add(t("duplicateTargets"), () => duplicateAxis(axis), reason, indexes.length);
-    add(t("moveBefore"), () => moveAxis(axis, -1), moveReason(axis, indexes, -1), indexes.length);
-    add(t("moveAfter"), () => moveAxis(axis, 1), moveReason(axis, indexes, 1), indexes.length);
-    add(
-      t("hideTargets"),
-      () => changeVisibility(axis, true, indexes),
-      !indexes.length ? t("virtualTarget") : undefined,
-      indexes.length,
-    );
-    if (view.hiddenRows.length || view.hiddenColumns.length)
-      menuItems.push({ label: t("showAll"), action: showAll });
-    if (menuTarget.kind === "column" && contextMenu) {
-      const col = contextMenu.col,
-        width = sheet.colWidths[col] ?? DEFAULT_COLUMN_WIDTH;
-      add(
-        t("recalculateColumn"),
-        () => resizeColumns(indexes),
-        !indexes.length ? t("virtualTarget") : undefined,
-      );
-      add(
-        t("matchWidth", { width }),
-        () => resizeColumns(indexes, width),
-        !indexes.length ? t("virtualTarget") : undefined,
-      );
-      menuItems.push(
-        {
-          label: t("sortAsc"),
-          action: () => applySort(col, "asc"),
-          reason: !indexes.length ? t("virtualTarget") : undefined,
-        },
-        {
-          label: t("sortDesc"),
-          action: () => applySort(col, "desc"),
-          reason: !indexes.length ? t("virtualTarget") : undefined,
-        },
-      );
-      if (filter.filters.has(col)) {
-        menuItems.push(
-          {
-            label: t("filterEdit"),
-            action: () => {
-              if (!guardMenu()) return;
-              openFilter(col, contextMenu.x, contextMenu.y);
-            },
-            reason: !indexes.length ? t("virtualTarget") : undefined,
-          },
-          {
-            label: t("filterClear"),
-            action: () => {
-              if (!guardMenu()) return;
-              changeFilter(() => filter.setColumnFilter(col, null));
-            },
-            reason: !indexes.length ? t("virtualTarget") : undefined,
-          },
-        );
-      } else {
-        menuItems.push({
-          label: t("filter"),
-          action: () => {
-            if (!guardMenu()) return;
-            openFilter(col, contextMenu.x, contextMenu.y);
-          },
-          reason: !indexes.length ? t("virtualTarget") : undefined,
-        });
+  const shortMenuReason = (raw: string | undefined): string | undefined => {
+    if (!raw) return undefined;
+    if (raw === t("filteredRowOps") || raw === t("filteredColumnOps")) return t("menuFiltered");
+    if (raw === t("virtualTarget")) return t("menuOutside");
+    return raw;
+  };
+  let menuEntries: MenuEntry[] = [];
+  if (contextMenu && menuTarget) {
+    const target = menuTarget;
+    const col = contextMenu.col;
+    const width = sheet.colWidths[col] ?? DEFAULT_COLUMN_WIDTH;
+    const rowIndexes = axisIndexes("row", target);
+    const colIndexes = axisIndexes("column", target);
+    const menuReason = (id: MenuActionId): string | undefined => {
+      let raw: string | undefined;
+      switch (id) {
+        case "copy":
+          raw = !target.rows.length || !target.columns.length ? t("virtualTarget") : undefined;
+          break;
+        case "cut":
+        case "clear":
+          raw = contentReason(target);
+          break;
+        case "paste":
+          raw = pasteReason(target);
+          break;
+        case "row.duplicate":
+          raw = structuralReason("row", rowIndexes);
+          break;
+        case "row.insertBefore":
+        case "row.insertAfter":
+          raw = structuralReason("row", rowIndexes, true);
+          break;
+        case "row.moveBefore":
+          raw = moveReason("row", rowIndexes, -1);
+          break;
+        case "row.moveAfter":
+          raw = moveReason("row", rowIndexes, 1);
+          break;
+        case "row.delete":
+          raw = deleteReason("row", target);
+          break;
+        case "row.hide":
+          raw = !rowIndexes.length ? t("virtualTarget") : undefined;
+          break;
+        case "column.duplicate":
+          raw = structuralReason("column", colIndexes);
+          break;
+        case "column.insertBefore":
+        case "column.insertAfter":
+          raw = structuralReason("column", colIndexes, true);
+          break;
+        case "column.moveBefore":
+          raw = moveReason("column", colIndexes, -1);
+          break;
+        case "column.moveAfter":
+          raw = moveReason("column", colIndexes, 1);
+          break;
+        case "column.delete":
+          raw = deleteReason("column", target);
+          break;
+        case "column.hide":
+        case "column.fitWidth":
+        case "column.matchWidth":
+          raw = !colIndexes.length ? t("virtualTarget") : undefined;
+          break;
+        case "showAll":
+        case "unfreeze":
+          raw = undefined;
+          break;
+        case "sort.asc":
+        case "sort.desc":
+        case "filter.edit":
+        case "filter.clear":
+        case "freeze":
+          raw = col >= sheet.columnCount ? t("virtualTarget") : undefined;
+          break;
       }
-      menuItems.push(
-        {
-          label: t("freezeToHere"),
-          action: () => freezeColumnsTo(col + 1),
-          reason: !indexes.length ? t("virtualTarget") : undefined,
+      return shortMenuReason(raw);
+    };
+    const runMenuAction = (id: MenuActionId): void => {
+      switch (id) {
+        case "copy":
+          void copySelection(target);
+          break;
+        case "cut":
+          void cutSelection(target);
+          break;
+        case "paste":
+          void pasteClipboard(target);
+          break;
+        case "clear":
+          clearSelectedCells(target);
+          break;
+        case "showAll":
+          showAll();
+          break;
+        case "row.duplicate":
+          duplicateAxis("row");
+          break;
+        case "row.hide":
+          changeVisibility("row", true, rowIndexes);
+          break;
+        case "row.insertBefore":
+          insertAxis("row", 0);
+          break;
+        case "row.insertAfter":
+          insertAxis("row", 1);
+          break;
+        case "row.moveBefore":
+          moveAxis("row", -1);
+          break;
+        case "row.moveAfter":
+          moveAxis("row", 1);
+          break;
+        case "row.delete":
+          deleteAxisWithConfirm("row");
+          break;
+        case "column.duplicate":
+          duplicateAxis("column");
+          break;
+        case "column.hide":
+          changeVisibility("column", true, colIndexes);
+          break;
+        case "column.insertBefore":
+          insertAxis("column", 0);
+          break;
+        case "column.insertAfter":
+          insertAxis("column", 1);
+          break;
+        case "column.moveBefore":
+          moveAxis("column", -1);
+          break;
+        case "column.moveAfter":
+          moveAxis("column", 1);
+          break;
+        case "column.fitWidth":
+          resizeColumns(colIndexes);
+          break;
+        case "column.matchWidth":
+          resizeColumns(colIndexes, width);
+          break;
+        case "column.delete":
+          deleteAxisWithConfirm("column");
+          break;
+        case "sort.asc":
+          applySort(col, "asc");
+          break;
+        case "sort.desc":
+          applySort(col, "desc");
+          break;
+        case "filter.edit":
+          if (!guardMenu()) return;
+          openFilter(col, contextMenu.x, contextMenu.y);
+          break;
+        case "filter.clear":
+          if (!guardMenu()) return;
+          changeFilter(() => filter.setColumnFilter(col, null));
+          break;
+        case "freeze":
+          if (!guardMenu()) return;
+          freezeColumnsTo(col + 1);
+          break;
+        case "unfreeze":
+          if (!guardMenu()) return;
+          freezeColumnsTo(0);
+          break;
+      }
+      if (
+        (!contextMenu.origin || !contextMenu.origin.isConnected) &&
+        id !== "filter.edit" &&
+        id !== "row.delete" &&
+        id !== "column.delete"
+      ) {
+        focusGrid();
+      }
+    };
+    const outsideTarget =
+      target.kind === "row"
+        ? target.rowTargets.length === 0
+        : target.kind === "column"
+          ? target.columnTargets.length === 0
+          : target.rows.length === 0 && target.columns.length === 0;
+    const menuNote = outsideTarget
+      ? t("menuOutsideNote")
+      : filter.hasFilters
+        ? t("menuFilterNote", { count: bulkTarget(target).rows.length })
+        : null;
+    menuEntries = buildContextMenu(
+      {
+        kind: target.kind,
+        row: {
+          indexes: labelIndexes("row", target),
+          deleteIndexes: labelIndexes("row", bulkTarget(target)),
+          insertCount: Math.max(1, rowIndexes.length),
         },
-        {
-          label: t("unfreeze"),
-          action: () => freezeColumnsTo(0),
+        column: {
+          indexes: labelIndexes("column", target),
+          deleteIndexes: labelIndexes("column", target),
+          insertCount: Math.max(1, colIndexes.length),
         },
-      );
-    }
+        columnLabel: shortText(columnTitle(col, columnNames)),
+        freezeTo: col,
+        matchWidth: width,
+        columnFiltered: filter.filters.has(col),
+        frozen: view.freezeColumns > 0,
+        hasHidden: view.hiddenRows.length > 0 || view.hiddenColumns.length > 0,
+        note: menuNote,
+      },
+      runMenuAction,
+      menuReason,
+    );
   }
 
   const setSaveEncoding = (encoding: Encoding) =>
@@ -2246,7 +2350,6 @@ export default function App() {
       ),
     [workspace.documents, workspace.activeId, sheet.meta],
   );
-  const columnNames = useMemo(() => headerNames(sheet.rows, headerRow), [sheet.rows, headerRow]);
   const rightAlignedColumns = useMemo(
     () => numericColumns(sheet.rows, sheet.columnCount, headerRow),
     [sheet.rows, sheet.columnCount, headerRow],
@@ -2534,10 +2637,15 @@ export default function App() {
       />
       <ContextMenu
         state={contextMenu}
-        heading={menuHeading}
-        detail={menuDetail}
-        items={menuItems}
-        onClose={() => setContextMenu(null)}
+        label={menuHeading}
+        entries={menuEntries}
+        onClose={(reason: MenuCloseReason) => {
+          const origin = contextMenu?.origin ?? null;
+          setContextMenu(null);
+          if ((reason === "escape" || reason === "tab") && (!origin || !origin.isConnected)) {
+            focusGrid();
+          }
+        }}
       />
       <FilterPopover
         state={filterPopover}

@@ -136,7 +136,7 @@ const start = async (theme: "light" | "dark" = "light") => {
 
 const filterOutPaper = async () => {
   await context(1, 0, true);
-  await action(/^Filter$/);
+  await action(/^Filter by B/);
   fireEvent.click(screen.getByRole("checkbox", { name: "紙" }));
   fireEvent.click(screen.getByRole("button", { name: "Apply" }));
 };
@@ -210,7 +210,10 @@ describe("rows edited while a filter is on", () => {
     await filterOutPaper();
     edit([1, 1], "雑貨");
     await context(2, 0, true);
-    await action(/^Sort ascending/);
+    await action(/^Sort by C 数量$/);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Sort ascending/ })),
+    );
     expect([cell(0, 0), cell(0, 1), cell(0, 2), cell(0, 3)]).toEqual([
       "品名",
       "ペン",
@@ -241,7 +244,7 @@ describe("rows edited while a filter is on", () => {
     await filterOutPaper();
     edit([1, 1], "雑貨");
     await context(1, 0, true);
-    await action(/^Edit filter$/);
+    await action(/^Edit the filter on B/);
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(cell(0, 1)).toBe("ペン");
   });
@@ -337,7 +340,7 @@ describe("filtering again from the status bar", () => {
   it("does not land on the header when a filter hides the selected row", async () => {
     await start();
     await context(2, 0, true);
-    await action(/^Filter$/);
+    await action(/^Filter by C/);
     fireEvent.click(screen.getByRole("checkbox", { name: "15" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C4");

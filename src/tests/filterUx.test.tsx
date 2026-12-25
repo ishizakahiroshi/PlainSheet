@@ -87,7 +87,7 @@ async function openFilteredSheet() {
       bounds: { x: 16, y: 16, width: 120, height: 28 },
     } as never);
   });
-  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Filter" }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter by A/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: "hide" }));
   fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   return { writeText };
@@ -136,8 +136,8 @@ describe("filter visibility, status, and editing UX", () => {
       } as never);
     });
     const menu = screen.getByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: t("filterClear") })).toBeInTheDocument();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: t("filterEdit") }));
+    expect(within(menu).getByRole("menuitem", { name: "Remove the filter on A" })).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit the filter on A…" }));
 
     expect(screen.getByRole("checkbox", { name: "keep" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "hide" })).not.toBeChecked();

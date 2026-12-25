@@ -1184,16 +1184,30 @@ export function GlideSheet({
     if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
       event.preventDefault();
       event.stopPropagation();
-      const bounds = ref.current?.getBounds(
-        Math.max(0, toVisibleCol(selection.col)),
-        Math.max(0, toVisibleRow(selection.row)),
-      );
+      const boundsCol = selectedRows.length
+        ? 0
+        : selectedColumns.length
+          ? Math.max(0, toVisibleCol(selectedColumns[0]!))
+          : Math.max(0, toVisibleCol(selection.col));
+      const boundsRow = selectedRows.length
+        ? Math.max(0, toVisibleRow(selectedRows[0]!))
+        : selectedColumns.length
+          ? -1
+          : Math.max(0, toVisibleRow(selection.row));
+      const bounds = ref.current?.getBounds(boundsCol, boundsRow);
+      const box = containerRef.current?.getBoundingClientRect();
+      const hasBox = Boolean(box && box.width > 0 && box.height > 0);
+      const minTop = hasBox ? box!.top + headerHeight : 8;
+      const rawX = bounds ? bounds.x : hasBox ? box!.left : 8;
+      const rawY = bounds ? bounds.y + bounds.height : minTop;
+      const x = hasBox ? Math.min(box!.right, Math.max(box!.left, rawX)) : rawX;
+      const y = hasBox ? Math.min(box!.bottom, Math.max(minTop, rawY)) : rawY;
       onOpenContextMenu(
         selectedRows.length ? "row" : selectedColumns.length ? "column" : "cell",
         selectedRows[0] ?? selection.row,
         selectedColumns[0] ?? selection.col,
-        bounds?.x ?? 8,
-        (bounds?.y ?? 8) + (bounds?.height ?? 0),
+        x,
+        y,
       );
       return;
     }

@@ -170,4 +170,27 @@ describe("MenuButton and MenuList", () => {
     expect(screen.queryAllByRole("menu")).toHaveLength(0);
     expect(childAction).toHaveBeenCalledTimes(1);
   });
+
+  it("closes a submenu when its parent scrolls", () => {
+    const entries = (): MenuEntry[] => [
+      {
+        kind: "submenu",
+        id: "sub",
+        label: "Submenu",
+        items: [{ kind: "item", id: "leaf", label: "Leaf", action: vi.fn() }],
+      },
+    ];
+    render(<MenuButton label="Actions" entries={entries} />);
+    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+
+    const parentMenu = screen.getByRole("menu");
+    const sub = screen.getByRole("menuitem", { name: "Submenu" });
+    fireEvent.keyDown(sub, { key: "ArrowRight" });
+    expect(screen.getAllByRole("menu")).toHaveLength(2);
+    expect(screen.getByRole("menuitem", { name: "Leaf" })).toHaveFocus();
+
+    fireEvent.scroll(parentMenu);
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(sub).toHaveFocus();
+  });
 });

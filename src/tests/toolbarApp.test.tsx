@@ -137,7 +137,24 @@ describe("toolbar data tools", () => {
     await start();
     selectCell(1, 1);
     fireEvent.click(screen.getByRole("button", { name: "Sort" }));
-    expect(screen.getByRole("menu")).toHaveTextContent("Column B");
+    expect(screen.getByRole("menu")).toHaveTextContent("Column B 数量");
+  });
+
+  it("names the rows and columns in the toolbar menus", async () => {
+    await start();
+    selectRange(0, 1, 2, 2);
+    fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
+    const rowMenu = screen.getByRole("menu");
+    expect(within(rowMenu).getByRole("menuitem", { name: "Insert 2 rows above" })).toBeInTheDocument();
+    expect(within(rowMenu).getByRole("menuitem", { name: "Delete rows 2–3" })).toBeInTheDocument();
+    fireEvent.keyDown(rowMenu, { key: "Escape" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Column menu" }));
+    const colMenu = screen.getByRole("menu");
+    expect(
+      within(colMenu).getByRole("menuitem", { name: "Insert 2 columns to the left" }),
+    ).toBeInTheDocument();
+    expect(within(colMenu).getByRole("menuitem", { name: "Delete columns A–B" })).toBeInTheDocument();
   });
 
   it("opens the filter for the selected column and closes it with the same button", async () => {
@@ -242,14 +259,14 @@ describe("toolbar focus return and typing after insert", () => {
     const rowMenuButton = screen.getByRole("button", { name: "Row menu" });
     rowMenuButton.focus();
     fireEvent.click(rowMenuButton);
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete selected rows/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete row/ }));
 
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(rowMenuButton).toHaveFocus();
 
     fireEvent.click(rowMenuButton);
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete selected rows/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete row/ }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     expect(screen.getByTestId("canvas-boundary")).toHaveFocus();
   });

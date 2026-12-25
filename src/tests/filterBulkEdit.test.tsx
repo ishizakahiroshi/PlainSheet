@@ -139,9 +139,7 @@ const startFiltered = async (rows = sampleRows()) => {
 
 const triggerRowDeleteFromToolbar = () => {
   fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
-  fireEvent.click(
-    within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Delete selected rows/ }),
-  );
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Delete row/ }));
 };
 
 beforeEach(() => {

@@ -38,7 +38,6 @@ button:disabled {
   cursor: default;
 }
 
-.contextMenu__item:disabled,
 .choiceList__item:disabled {
   color: var(--text-disabled);
 }
@@ -238,8 +237,7 @@ button:disabled {
   border-bottom-left-radius: 0;
 }
 
-.emptyState__actions button,
-.contextMenu__item {
+.emptyState__actions button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -731,30 +729,6 @@ button:disabled {
   color: var(--text);
 }
 
-.contextMenu {
-  position: fixed;
-  z-index: 20;
-  display: grid;
-  min-width: 190px;
-  max-width: min(340px, calc(100vw - 8px));
-  max-height: calc(100vh - 8px);
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow-menu);
-}
-
-.contextMenu__item {
-  justify-content: flex-start;
-  width: 100%;
-  border: 0;
-  padding: 0 9px;
-}
-
-.contextMenu__item:hover:not(:disabled),
 .emptyState__actions button:hover:not(:disabled) {
   background: var(--hover);
 }
@@ -767,6 +741,7 @@ button:disabled {
   max-width: min(340px, calc(100vw - 8px));
   max-height: calc(100vh - 8px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
   padding: 4px;
   border: 1px solid var(--border);
@@ -820,6 +795,8 @@ button:disabled {
 
 .menu__label {
   min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 18px;
 }
 
 .menu__shortcut,
@@ -831,6 +808,7 @@ button:disabled {
 
 .menu__shortcut {
   flex-shrink: 0;
+  white-space: nowrap;
   font-family: inherit;
 }
 
@@ -841,10 +819,12 @@ button:disabled {
 
 .menu__reason {
   display: block;
+  line-height: 16px;
 }
 
 .menu__note {
   padding: 4px 10px;
+  line-height: 16px;
 }
 
 .menu__separator {
@@ -1065,25 +1045,6 @@ button:disabled {
   flex-shrink: 0;
 }
 
-.contextMenu__heading {
-  font-weight: 700;
-  padding: 8px 12px 2px;
-}
-.contextMenu__detail {
-  font-size: 12px;
-  padding: 2px 12px 8px;
-  opacity: 0.8;
-}
-.contextMenu__reason {
-  display: block;
-  color: var(--text-muted);
-  font-size: 12px;
-  white-space: normal;
-}
-.contextMenu__item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
 .visibilityBar {
   display: flex;
   flex-wrap: wrap;

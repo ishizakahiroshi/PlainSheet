@@ -66,6 +66,22 @@ export function MenuList({
     top: anchor.bottom,
   });
   const [openSub, setOpenSub] = useState<OpenSubmenu | null>(null);
+  const openSubRef = useRef<OpenSubmenu | null>(null);
+  openSubRef.current = openSub;
+
+  const dismissSubmenu = useCallback(() => {
+    const current = openSubRef.current;
+    if (!current) return;
+    const active = document.activeElement;
+    const insideSub =
+      active instanceof HTMLElement &&
+      Boolean(menuRef.current?.contains(active)) &&
+      active.closest(".menu") !== menuRef.current;
+    setOpenSub(null);
+    if (insideSub) {
+      buttonRefs.current.get(current.id)?.focus();
+    }
+  }, []);
 
   const cleaned = useMemo(() => tidyEntries(entries), [entries]);
   const firstNoteIndex = cleaned.findIndex((entry) => entry.kind === "note");
@@ -103,9 +119,13 @@ export function MenuList({
       );
     };
     updatePosition();
-    window.addEventListener("resize", updatePosition);
-    return () => window.removeEventListener("resize", updatePosition);
-  }, [anchorLeft, anchorTop, anchorRight, anchorBottom, side]);
+    const handleResize = () => {
+      dismissSubmenu();
+      updatePosition();
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [anchorLeft, anchorTop, anchorRight, anchorBottom, side, dismissSubmenu]);
 
   useLayoutEffect(() => {
     if (!focusFirst || focusedOnceRef.current) {
@@ -229,6 +249,15 @@ export function MenuList({
       aria-describedby={firstNoteIndex >= 0 ? noteId : undefined}
       tabIndex={-1}
       style={position}
+      onScroll={(event) => {
+        if (event.target === event.currentTarget) {
+          dismissSubmenu();
+        }
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onKeyDown={handleKeyDown}
     >
       {cleaned.map((entry, index) => {

@@ -514,7 +514,7 @@ describe("source row numbers and append hint", () => {
         >[1],
       );
     });
-    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter$/ }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter by A/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "hide" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     selectCell(0, 1);
@@ -586,7 +586,7 @@ describe("source row numbers and append hint", () => {
         >[1],
       );
     });
-    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter$/ }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Filter by A/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "hide" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     emitViewport(0, 6, 0);

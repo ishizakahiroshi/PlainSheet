@@ -192,8 +192,8 @@ describe("real App + GlideSheet public context paths", () => {
     expect([...grid().gridSelection!.rows]).toEqual(indexes);
     expect(screen.getByRole("menu")).toHaveAccessibleName("8 rows selected");
     expect(
-      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Copy/ }),
-    ).toHaveTextContent("(2)");
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Delete row/ }),
+    ).toHaveTextContent("Delete rows 1–2");
     await action(/^Copy/);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
       originalRows()
@@ -406,7 +406,10 @@ describe("view, keyboard, and asynchronous integration", () => {
     const before = grid().columns.map((c) => (c as SizedGridColumn).width);
     selection("column", [1, 3, 5]);
     await context(3, 0, true);
-    await action(/^Set width to 333/);
+    await action(/^Width of columns B, D, F$/);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Set width to 333/ })),
+    );
     expect((grid().columns[1] as SizedGridColumn).width).toBe(333);
     expect((grid().columns[5] as SizedGridColumn).width).toBe(333);
     expect((grid().columns[2] as SizedGridColumn).width).toBe(before[2]);
@@ -460,20 +463,24 @@ describe("view, keyboard, and asynchronous integration", () => {
     await start();
     selection("row", [1, 2]);
     await context(-1, 1);
-    await action(/^Move one position after/);
+    await action(/^Move rows 2–3$/);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("menuitem", { name: "Move down one row" })),
+    );
     expect(data(4).map((r) => r[0])).toEqual(["R1", "R4", "R2", "R3"]);
     undo();
     selection("row", [1, 3]);
     await context(-1, 1);
     expect(
-      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Move one position after/ }),
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Move rows 2, 4/ }),
     ).toHaveTextContent("Select a contiguous range first");
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     selection("row", [0]);
     await context(-1, 0);
-    expect(
-      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Move one position before/ }),
-    ).toHaveTextContent("sheet boundary");
+    await action(/^Move row 1$/);
+    expect(screen.getByRole("menuitem", { name: /^Move up one row/ })).toHaveTextContent(
+      "sheet boundary",
+    );
   });
   it("opens the same menu by keyboard with arrows, Enter, Escape focus return and IME guards", async () => {
     await start();
@@ -488,7 +495,7 @@ describe("view, keyboard, and asynchronous integration", () => {
     const first = within(menu).getAllByRole("menuitem")[0];
     expect(first).toHaveFocus();
     fireEvent.keyDown(first, { key: "ArrowDown" });
-    expect(within(menu).getByRole("menuitem", { name: /^Copy/ })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: /^Cut/ })).toHaveFocus();
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(canvas).toHaveFocus();
     expect([...grid().gridSelection!.rows]).toEqual([1, 2, 3, 4, 5]);
@@ -517,14 +524,14 @@ describe("view, keyboard, and asynchronous integration", () => {
       ["keep", "C"],
     ]);
     await context(0, 0, true);
-    await action(/^Filter$/);
+    await action(/^Filter by A/);
     // FilterPopover exposes real checkboxes for unique synthetic values.
     fireEvent.click(screen.getByRole("checkbox", { name: "drop" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(cell(1, 1)).toBe("C");
     selection("column", [1]);
     await context(1, 0, true);
-    expect(screen.getByRole("menu")).toHaveTextContent("Rows 1, 3");
+    expect(screen.getByRole("menu")).toHaveTextContent("Only shown rows are affected: 2");
     expect(
       within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Clear/ }),
     ).toBeEnabled();
@@ -691,7 +698,7 @@ describe("consolidated review regressions: source targets and persisted shape", 
       ["keep", "C"],
     ]);
     await context(0, 0, true);
-    await action(/^Filter$/);
+    await action(/^Filter by A/);
     fireEvent.click(screen.getByRole("checkbox", { name: "drop" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     rectangle(0, 0);
@@ -778,7 +785,7 @@ describe("consolidated review regressions: source targets and persisted shape", 
         ["drop", "B"],
       ]);
       await context(0, 0, true);
-      await action(/^Filter$/);
+      await action(/^Filter by A/);
       fireEvent.click(screen.getByRole("checkbox", { name: "drop" }));
       fireEvent.click(screen.getByRole("button", { name: "Apply" }));
       if (reopenColumn) {
@@ -978,7 +985,6 @@ describe("consolidated review regressions: source targets and persisted shape", 
     const canvas = screen.getByTestId("canvas-boundary");
     canvas.focus();
     fireEvent.keyDown(canvas, { key: "ContextMenu" });
-    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     await act(async () => fireEvent.keyDown(document.activeElement!, { key: "Enter" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -997,7 +1003,10 @@ describe("consolidated review regressions: source targets and persisted shape", 
     await context(-1, 1);
     await action(/^Hide/);
     await context(0, 0, true);
-    await action(/^Sort ascending/);
+    await action(/^Sort by A$/);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Sort ascending/ })),
+    );
     save();
     expect(harness.saved).toHaveLength(4000);
     expect(harness.saved[3997]).toEqual(fixture[1]);
