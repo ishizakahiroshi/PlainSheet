@@ -6,6 +6,7 @@ video:
   provider: youtube
   id: "RqGbry2ocMA"
   durationSeconds: 20
+  aspect: vertical
 schemaVersion: 1
 color: "#c85b8e"
 initials: "pl"
@@ -19,7 +20,7 @@ short:
   ja: "人と AI のためのローカルファーストなプレーンテキスト表計算エディタ。"
   en: "A local-first plain text spreadsheet editor for humans and AI."
 tech: ["TypeScript", "Tauri", "Bun", "Web"]
-store: null
+store: "https://apps.microsoft.com/detail/9NZXNXNG8H5J"
 live: null
 guide: null
 featured: true
