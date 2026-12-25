@@ -579,8 +579,8 @@ export function useFile({
             results.push(
               await loadBrowserFile(
                 file,
-                loadDataRef.current,
-                onToastRef.current,
+                (rows, meta) => loadDataRef.current(rows, meta),
+                (message) => onToastRef.current(message),
                 () => getActiveIdRef.current(),
                 () => {
                   fileHandlesRef.current.delete(getActiveIdRef.current());

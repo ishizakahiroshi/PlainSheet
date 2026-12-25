@@ -1,5 +1,5 @@
 import { CircleAlert, Info, TriangleAlert, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { t } from "../lib/i18n";
 import type { Notice, NoticeTone } from "../lib/notices";
 
@@ -22,6 +22,12 @@ const TONE_LABEL_KEY = {
 
 export function NoticeBar({ notices, onDismiss }: NoticeBarProps) {
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (notices.length <= 1) {
+      setExpanded(false);
+    }
+  }, [notices.length]);
 
   if (notices.length === 0) {
     return null;

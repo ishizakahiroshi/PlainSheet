@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataEditorProps } from "@glideapps/glide-data-grid";
 import App from "../App";
 import { useFile, type LoadResult } from "../hooks/useFile";
+import { STREAM_PARSE_THRESHOLD } from "../lib/csv";
 import { setLocale, t } from "../lib/i18n";
 import { loadToast } from "../lib/notices";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "../lib/settings";
@@ -384,5 +385,56 @@ describe("per-file load results and notices", () => {
     expect(
       loadToast([{ name: "a.csv", status: "cancelled", message: "キャンセルしました" }]),
     ).toBe("キャンセルしました");
+  });
+
+  it("clears a streaming loading toast when a large browser file fails", async () => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    const parts = [
+      new TextEncoder().encode("a".repeat(64 * 1024 + 1)),
+      Uint8Array.of(0x00),
+      new TextEncoder().encode("a".repeat(STREAM_PARSE_THRESHOLD)),
+    ];
+    const total = parts.reduce((sum, part) => sum + part.length, 0);
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+    const largeFile = {
+      name: "binary-large.csv",
+      size: bytes.length,
+      slice: (start = 0, end = bytes.length) => {
+        const part = bytes.slice(start, end);
+        return {
+          size: part.length,
+          text: async () => new TextDecoder("utf-8").decode(part),
+          arrayBuffer: async () => part.slice().buffer,
+        };
+      },
+      text: async () => new TextDecoder("utf-8").decode(bytes),
+      arrayBuffer: async () => bytes.slice().buffer,
+      stream: () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            const step = 64 * 1024;
+            for (let i = 0; i < bytes.length; i += step) {
+              controller.enqueue(bytes.slice(i, i + step));
+            }
+            controller.close();
+          },
+        }),
+    } as unknown as File;
+    (window as unknown as Record<string, unknown>).showOpenFilePicker = vi
+      .fn()
+      .mockResolvedValue([
+        { name: "binary-large.csv", getFile: async () => largeFile, createWritable: vi.fn() },
+      ]);
+
+    render(<App />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open" })));
+
+    expect(await screen.findByText(t("toastLoadBinary"))).toBeInTheDocument();
+    expect(document.querySelector(".toast")).toBeNull();
   });
 });

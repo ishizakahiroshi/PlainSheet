@@ -341,4 +341,28 @@ describe("filtering again from the status bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C4");
   });
+
+  it("collapses a range that includes a kept row instead of clamping onto the header", async () => {
+    await setupKeptRow();
+    // Visible rows are [0 (header), 1 (kept B2), 3 (ペン B4), 4 (のり B5)].
+    // Drag upward from C4 (visible [2, 2]) to B2 (visible [1, 1]): active cell is matching row 3, range starts on kept row 1.
+    act(() =>
+      grid().onGridSelectionChange!({
+        rows: CompactSelection.empty(),
+        columns: CompactSelection.empty(),
+        current: {
+          cell: [2, 2],
+          range: { x: 1, y: 1, width: 2, height: 2 },
+          rangeStack: [],
+        },
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "1 rows no longer match the filter / Filter again",
+      }),
+    );
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C4");
+    expect(grid().gridSelection?.current?.range).toEqual({ x: 2, y: 1, width: 1, height: 1 });
+  });
 });

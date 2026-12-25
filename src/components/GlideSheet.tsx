@@ -973,6 +973,10 @@ export function GlideSheet({
     return undefined;
   }, []);
 
+  const handleFinishedEditing = useCallback(() => {
+    openAtEndRef.current = false;
+  }, []);
+
   const handleKeyDownCapture = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const target = event.target;
@@ -1078,6 +1082,7 @@ export function GlideSheet({
         headerHeight={headerHeight}
         keybindings={GRID_KEYBINDINGS}
         provideEditor={provideEditor}
+        onFinishedEditing={handleFinishedEditing}
         // Not reached while the grid's paste is off; kept so a paste the grid
         // still hands over goes through the same checks as every other paste.
         onPaste={(target, values) => {

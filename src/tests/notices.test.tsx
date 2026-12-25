@@ -100,6 +100,26 @@ describe("notices helpers and NoticeBar", () => {
     expect(onDismiss).toHaveBeenCalledWith("retry-1");
   });
 
+  it("NoticeBar collapses again after dropping to one or zero notices", () => {
+    const first: Notice = { id: "1", tone: "error", message: "first error" };
+    const second: Notice = { id: "2", tone: "warning", message: "second warning" };
+    const { rerender } = render(<NoticeBar notices={[first, second]} onDismiss={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(screen.getByRole("button", { name: "Show one" })).toBeInTheDocument();
+
+    rerender(<NoticeBar notices={[first]} onDismiss={vi.fn()} />);
+    rerender(<NoticeBar notices={[first, second]} onDismiss={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
+    expect(screen.getAllByRole("alert").length + screen.queryAllByRole("status").length).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 more" }));
+    rerender(<NoticeBar notices={[]} onDismiss={vi.fn()} />);
+    rerender(<NoticeBar notices={[first, second]} onDismiss={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
+    expect(screen.getAllByRole("alert").length + screen.queryAllByRole("status").length).toBe(1);
+  });
+
   it("t puts a value in as written", () => {
     setLocale("ja");
     expect(t("rowsCols", { rows: "$&", cols: "{rows}" })).toBe("$&行 × {rows}列");

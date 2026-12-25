@@ -301,6 +301,15 @@ export default function App() {
   }, []);
 
   const toastTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    },
+    [],
+  );
   const hideToast = useCallback(() => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -332,9 +341,11 @@ export default function App() {
       const message = loadToast(results);
       if (message !== null) {
         showToast(message);
+      } else {
+        hideToast();
       }
     },
-    [showToast],
+    [showToast, hideToast],
   );
 
   const getLive = useCallback((): ActiveDocumentLive => {
@@ -596,7 +607,18 @@ export default function App() {
       current.col < sheet.columnCount && !visibleColumns.has(current.col)
         ? (columnSourceIndexes[0] ?? sheet.columnCount)
         : current.col;
-    if (row !== current.row || col !== current.col) selectionState.setSelection({ row, col });
+    const currentRange = selectionState.range;
+    const rangeHidden =
+      currentRange !== null &&
+      !selectedRows.length &&
+      !selectedColumns.length &&
+      ((currentRange.startRow < sheet.rows.length && !visibleRows.has(currentRange.startRow)) ||
+        (currentRange.endRow < sheet.rows.length && !visibleRows.has(currentRange.endRow)) ||
+        (currentRange.startCol < sheet.columnCount && !visibleColumns.has(currentRange.startCol)) ||
+        (currentRange.endCol < sheet.columnCount && !visibleColumns.has(currentRange.endCol)));
+    if (row !== current.row || col !== current.col || rangeHidden) {
+      selectionState.setSelection({ row, col });
+    }
     const nextRows = selectedRows.filter((i) => i >= sheet.rows.length || visibleRows.has(i));
     const nextColumns = selectedColumns.filter(
       (i) => i >= sheet.columnCount || visibleColumns.has(i),
@@ -610,6 +632,7 @@ export default function App() {
     sheet.columnCount,
     selectionState.selection.row,
     selectionState.selection.col,
+    selectionState.range,
     selectedRows,
     selectedColumns,
     headerRow,

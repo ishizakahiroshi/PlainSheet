@@ -55,12 +55,12 @@ export function StatusBar({
   isRowVisible,
   isColumnVisible,
 }: StatusBarProps) {
-  const selectedRowSet = useMemo(
-    () => (selectedRowIndexes?.length ? new Set(selectedRowIndexes) : null),
+  const selectedRowSummary = useMemo(
+    () => summarizeAxisSelection(selectedRowIndexes),
     [selectedRowIndexes],
   );
-  const selectedColumnSet = useMemo(
-    () => (selectedColumnIndexes?.length ? new Set(selectedColumnIndexes) : null),
+  const selectedColumnSummary = useMemo(
+    () => summarizeAxisSelection(selectedColumnIndexes),
     [selectedColumnIndexes],
   );
 
@@ -69,35 +69,33 @@ export function StatusBar({
   let selectedRows: number;
   let selectedCols: number;
 
-  if (selectedRowSet && selectedRowIndexes && selectedRowIndexes.length > 0) {
-    const lastCol = Math.max(0, columnCount - 1);
+  if (selectedRowSummary) {
     selectedRange = {
-      startRow: selectedRowIndexes[0]!,
+      startRow: selectedRowSummary.min,
       startCol: 0,
-      endRow: selectedRowIndexes[selectedRowIndexes.length - 1]!,
-      endCol: lastCol,
+      endRow: selectedRowSummary.max,
+      endCol: Math.max(0, columnCount - 1),
     };
     visibility = {
-      isRowVisible: (row) => (!isRowVisible || isRowVisible(row)) && selectedRowSet.has(row),
+      isRowVisible: (row) => (!isRowVisible || isRowVisible(row)) && selectedRowSummary.set.has(row),
       isColumnVisible,
     };
-    selectedRows = countVisibleInList(selectedRowIndexes, isRowVisible);
-    selectedCols = countVisible(0, lastCol, isColumnVisible);
-  } else if (selectedColumnSet && selectedColumnIndexes && selectedColumnIndexes.length > 0) {
-    const lastRow = Math.max(0, rows.length - 1);
+    selectedRows = countVisibleInSet(selectedRowSummary.set, isRowVisible);
+    selectedCols = countVisible(0, columnCount - 1, isColumnVisible);
+  } else if (selectedColumnSummary) {
     selectedRange = {
       startRow: 0,
-      startCol: selectedColumnIndexes[0]!,
-      endRow: lastRow,
-      endCol: selectedColumnIndexes[selectedColumnIndexes.length - 1]!,
+      startCol: selectedColumnSummary.min,
+      endRow: Math.max(0, rows.length - 1),
+      endCol: selectedColumnSummary.max,
     };
     visibility = {
       isRowVisible,
       isColumnVisible: (col) =>
-        (!isColumnVisible || isColumnVisible(col)) && selectedColumnSet.has(col),
+        (!isColumnVisible || isColumnVisible(col)) && selectedColumnSummary.set.has(col),
     };
-    selectedRows = countVisible(0, lastRow, isRowVisible);
-    selectedCols = countVisibleInList(selectedColumnIndexes, isColumnVisible);
+    selectedRows = countVisible(0, rows.length - 1, isRowVisible);
+    selectedCols = countVisibleInSet(selectedColumnSummary.set, isColumnVisible);
   } else {
     selectedRange =
       range ??
@@ -178,12 +176,33 @@ function countVisible(start: number, end: number, isVisible?: (index: number) =>
   return count;
 }
 
-function countVisibleInList(
-  indexes: readonly number[],
+type AxisSelectionSummary = {
+  set: Set<number>;
+  min: number;
+  max: number;
+};
+
+function summarizeAxisSelection(indexes?: readonly number[]): AxisSelectionSummary | null {
+  if (!indexes || indexes.length === 0) {
+    return null;
+  }
+  const set = new Set<number>();
+  let min = Infinity;
+  let max = -Infinity;
+  for (const index of indexes) {
+    set.add(index);
+    if (index < min) min = index;
+    if (index > max) max = index;
+  }
+  return { set, min, max };
+}
+
+function countVisibleInSet(
+  indexes: ReadonlySet<number>,
   isVisible?: (index: number) => boolean,
 ): number {
   if (!isVisible) {
-    return indexes.length;
+    return indexes.size;
   }
   let count = 0;
   for (const index of indexes) {

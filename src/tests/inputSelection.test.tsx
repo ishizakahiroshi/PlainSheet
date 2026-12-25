@@ -10,10 +10,11 @@ import {
   type TextCell,
 } from "@glideapps/glide-data-grid";
 import App from "../App";
+import { StatusBar } from "../components/StatusBar";
 import { TextEditorAtEnd } from "../components/TextEditorAtEnd";
 import { setLocale } from "../lib/i18n";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "../lib/settings";
-import type { CellValue } from "../types/sheet";
+import { DEFAULT_META, type CellValue } from "../types/sheet";
 
 type SaveRecord = {
   kind: "save" | "saveAs";
@@ -484,6 +485,50 @@ describe("status bar totals of whole rows and columns", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert row" }));
     expect(screen.getByRole("contentinfo")).toHaveTextContent("2×3 selected");
   });
+
+  it("shows zero count on empty rows or columns for whole-axis selection", () => {
+    const { rerender } = render(
+      <StatusBar
+        rows={[]}
+        columnCount={1}
+        selection={{ row: 0, col: 0 }}
+        range={null}
+        selectedColumnIndexes={[0]}
+        meta={DEFAULT_META}
+        isRowVisible={(row) => row >= 0}
+      />,
+    );
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("0×1 selected");
+
+    rerender(
+      <StatusBar
+        rows={[[]]}
+        columnCount={0}
+        selection={{ row: 0, col: 0 }}
+        range={null}
+        selectedRowIndexes={[0]}
+        meta={DEFAULT_META}
+        isColumnVisible={() => true}
+      />,
+    );
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("1×0 selected");
+  });
+
+  it("handles unsorted and duplicate axis indexes in StatusBar", () => {
+    render(
+      <StatusBar
+        rows={numericRows()}
+        columnCount={3}
+        selection={{ row: 0, col: 0 }}
+        range={null}
+        selectedRowIndexes={[2, 0, 2]}
+        meta={DEFAULT_META}
+      />,
+    );
+    const footer = screen.getByRole("contentinfo");
+    expect(footer).toHaveTextContent("2×3 selected");
+    expect(footer).toHaveTextContent("Total 54 / Avg 9 / Count 6 / Max 30 / Min 1");
+  });
 });
 
 describe("F2 opens the cell at the end of its text", () => {
@@ -509,6 +554,15 @@ describe("F2 opens the cell at the end of its text", () => {
     const canvas = screen.getByTestId("canvas-boundary");
     fireEvent.keyDown(canvas, { key: "F2" });
     fireEvent.mouseDown(canvas, { button: 0 });
+    expect(grid().provideEditor!(textCell("hello"))).toBeUndefined();
+  });
+
+  it("goes back to the grid's editor after editing finishes", async () => {
+    await start();
+    const canvas = screen.getByTestId("canvas-boundary");
+    fireEvent.keyDown(canvas, { key: "F2" });
+    expect(grid().provideEditor!(textCell("hello"))).toEqual({ editor: TextEditorAtEnd });
+    act(() => grid().onFinishedEditing?.(undefined, [0, 0]));
     expect(grid().provideEditor!(textCell("hello"))).toBeUndefined();
   });
 
