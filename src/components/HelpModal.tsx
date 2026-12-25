@@ -11,6 +11,7 @@ type TranslatedKeys = "keysNavigate" | "keysEditCell" | "keysJump";
 const shortcuts = [
   ["Ctrl+O", "shortcutOpen"],
   ["Ctrl+S", "shortcutSave"],
+  ["Ctrl+Shift+S", "shortcutSaveAs"],
   ["Ctrl+F", "shortcutSearch"],
   ["Ctrl+H", "shortcutReplace"],
   ["Ctrl+A", "shortcutSelectAll"],

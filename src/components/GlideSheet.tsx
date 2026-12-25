@@ -12,6 +12,7 @@ import {
   type GridSelection,
   type Highlight,
   type Item,
+  type ProvideEditorCallback,
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
@@ -19,14 +20,19 @@ import "@glideapps/glide-data-grid/dist/index.css";
 import { BUFFER_COLS, BUFFER_ROWS, MIN_GRID_COLS, MIN_GRID_ROWS } from "../types/sheet";
 import type { CellValue, ColumnWidthMap, Range } from "../types/sheet";
 import type { ContextMenuKind } from "./ContextMenu";
+import { TextEditorAtEnd } from "./TextEditorAtEnd";
 import { columnName } from "../lib/columns";
 import { t } from "../lib/i18n";
 import { targetRanges } from "../lib/selectionTarget";
 import { fillAlongAxis, positiveModulo } from "../lib/autofill";
 
 // The grid's own paste is off: it reads the clipboard's HTML. Pastes reach the
-// app as text instead (see handlePasteCapture).
-const TEXT_ONLY_PASTE = { paste: false } as const;
+// app as text instead (see handlePasteCapture). F2 opens a cell; the rest stays
+// at the grid's defaults.
+const GRID_KEYBINDINGS = {
+  paste: false,
+  activateCell: " |Enter|shift+Enter|F2",
+} as const;
 
 type GlideSheetProps = {
   rows: CellValue[][];
@@ -228,6 +234,7 @@ export function GlideSheet({
   const colAnchorRef = useRef<number | null>(null);
   const rowAnchorRef = useRef<number | null>(null);
   const headerDragRef = useRef<HeaderDragState | null>(null);
+  const openAtEndRef = useRef(false);
   const activeHitRef = useRef(activeSearchHit);
   activeHitRef.current = activeSearchHit;
   const rowsRef = useRef(rows);
@@ -509,6 +516,9 @@ export function GlideSheet({
 
   const handleMouseDownCapture = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!(event.target instanceof HTMLTextAreaElement)) {
+        openAtEndRef.current = false;
+      }
       if (event.button !== 0) {
         headerDragRef.current = null;
         return;
@@ -937,6 +947,13 @@ export function GlideSheet({
     [onFill, toSourceRow, toSourceCol],
   );
 
+  const provideEditor = useCallback<ProvideEditorCallback<GridCell>>((cell) => {
+    if (openAtEndRef.current && cell.kind === GridCellKind.Text) {
+      return { editor: TextEditorAtEnd };
+    }
+    return undefined;
+  }, []);
+
   const handleKeyDownCapture = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const target = event.target;
@@ -946,6 +963,8 @@ export function GlideSheet({
       (target instanceof HTMLElement && target.isContentEditable)
     )
       return;
+    openAtEndRef.current =
+      event.key === "F2" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
     if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
       event.preventDefault();
       event.stopPropagation();
@@ -1038,7 +1057,8 @@ export function GlideSheet({
         freezeColumns={Math.max(0, freezeColumns)}
         rowHeight={rowHeight}
         headerHeight={headerHeight}
-        keybindings={TEXT_ONLY_PASTE}
+        keybindings={GRID_KEYBINDINGS}
+        provideEditor={provideEditor}
         // Not reached while the grid's paste is off; kept so a paste the grid
         // still hands over goes through the same checks as every other paste.
         onPaste={(target, values) => {
@@ -1095,7 +1115,7 @@ export function GlideSheet({
           return false;
         }}
         rowMarkers="both"
-        rowSelectionMode="multi"
+        rowSelectionMode="auto"
         rowMarkerTheme={rowMarkerTheme}
         highlightRegions={highlightRegions}
         smoothScrollX

@@ -147,7 +147,12 @@ export function Toolbar({
   };
 
   const overflowActions: ToolbarAction[] = [
-    { label: t("saveAs"), title: t("saveAs"), icon: SaveAll, action: onSaveAs },
+    {
+      label: t("saveAs"),
+      title: tip(t("saveAs"), "Ctrl+Shift+S"),
+      icon: SaveAll,
+      action: onSaveAs,
+    },
     {
       label: t("undo"),
       title: tip(t("undo"), "Ctrl+Z"),
@@ -223,7 +228,7 @@ export function Toolbar({
             className="toolbar__button"
             type="button"
             aria-label={t("saveAs")}
-            title={t("saveAs")}
+            title={tip(t("saveAs"), "Ctrl+Shift+S")}
             onClick={onSaveAs}
           >
             <SaveAll size={16} aria-hidden="true" />

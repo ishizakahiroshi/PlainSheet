@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { t } from "../lib/i18n";
 import { normalizeRange } from "../lib/clipboard";
 import { columnName } from "../lib/columns";
@@ -8,6 +9,8 @@ type StatusBarProps = {
   columnCount: number;
   selection: Selection;
   range: Range;
+  selectedRowIndexes?: readonly number[];
+  selectedColumnIndexes?: readonly number[];
   visibleRowCount?: number;
   filteredColumns?: readonly number[];
   onClearFilters?: () => void;
@@ -38,6 +41,8 @@ export function StatusBar({
   columnCount,
   selection,
   range,
+  selectedRowIndexes,
+  selectedColumnIndexes,
   visibleRowCount,
   filteredColumns,
   onClearFilters,
@@ -46,22 +51,67 @@ export function StatusBar({
   isRowVisible,
   isColumnVisible,
 }: StatusBarProps) {
-  const selectedRange =
-    range ??
-    ({
-      startRow: selection.row,
-      startCol: selection.col,
-      endRow: selection.row,
-      endCol: selection.col,
-    } as const);
-  const normalized = normalizeRange(selectedRange);
-  const visibility = { isRowVisible, isColumnVisible };
-  // Rows past the data are always shown; count them without visiting each.
-  const lastDataRow = Math.min(normalized.endRow, rows.length - 1);
-  const selectedRows =
-    countVisible(normalized.startRow, lastDataRow, isRowVisible) +
-    Math.max(0, normalized.endRow - Math.max(normalized.startRow, rows.length) + 1);
-  const selectedCols = countVisible(normalized.startCol, normalized.endCol, isColumnVisible);
+  const selectedRowSet = useMemo(
+    () => (selectedRowIndexes?.length ? new Set(selectedRowIndexes) : null),
+    [selectedRowIndexes],
+  );
+  const selectedColumnSet = useMemo(
+    () => (selectedColumnIndexes?.length ? new Set(selectedColumnIndexes) : null),
+    [selectedColumnIndexes],
+  );
+
+  let selectedRange: Exclude<Range, null>;
+  let visibility: VisibilityFilter;
+  let selectedRows: number;
+  let selectedCols: number;
+
+  if (selectedRowSet && selectedRowIndexes && selectedRowIndexes.length > 0) {
+    const lastCol = Math.max(0, columnCount - 1);
+    selectedRange = {
+      startRow: selectedRowIndexes[0]!,
+      startCol: 0,
+      endRow: selectedRowIndexes[selectedRowIndexes.length - 1]!,
+      endCol: lastCol,
+    };
+    visibility = {
+      isRowVisible: (row) => (!isRowVisible || isRowVisible(row)) && selectedRowSet.has(row),
+      isColumnVisible,
+    };
+    selectedRows = countVisibleInList(selectedRowIndexes, isRowVisible);
+    selectedCols = countVisible(0, lastCol, isColumnVisible);
+  } else if (selectedColumnSet && selectedColumnIndexes && selectedColumnIndexes.length > 0) {
+    const lastRow = Math.max(0, rows.length - 1);
+    selectedRange = {
+      startRow: 0,
+      startCol: selectedColumnIndexes[0]!,
+      endRow: lastRow,
+      endCol: selectedColumnIndexes[selectedColumnIndexes.length - 1]!,
+    };
+    visibility = {
+      isRowVisible,
+      isColumnVisible: (col) =>
+        (!isColumnVisible || isColumnVisible(col)) && selectedColumnSet.has(col),
+    };
+    selectedRows = countVisible(0, lastRow, isRowVisible);
+    selectedCols = countVisibleInList(selectedColumnIndexes, isColumnVisible);
+  } else {
+    selectedRange =
+      range ??
+      ({
+        startRow: selection.row,
+        startCol: selection.col,
+        endRow: selection.row,
+        endCol: selection.col,
+      } as const);
+    const normalized = normalizeRange(selectedRange);
+    visibility = { isRowVisible, isColumnVisible };
+    // Rows past the data are always shown; count them without visiting each.
+    const lastDataRow = Math.min(normalized.endRow, rows.length - 1);
+    selectedRows =
+      countVisible(normalized.startRow, lastDataRow, isRowVisible) +
+      Math.max(0, normalized.endRow - Math.max(normalized.startRow, rows.length) + 1);
+    selectedCols = countVisible(normalized.startCol, normalized.endCol, isColumnVisible);
+  }
   const stats = calculateSelectionStats(rows, selectedRange, visibility);
   const zoomPercent = zoom !== undefined ? Math.round(zoom * 100) : null;
   const formatBadge =
@@ -107,6 +157,22 @@ function countVisible(start: number, end: number, isVisible?: (index: number) =>
   }
   let count = 0;
   for (let index = start; index <= end; index += 1) {
+    if (isVisible(index)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countVisibleInList(
+  indexes: readonly number[],
+  isVisible?: (index: number) => boolean,
+): number {
+  if (!isVisible) {
+    return indexes.length;
+  }
+  let count = 0;
+  for (const index of indexes) {
     if (isVisible(index)) {
       count += 1;
     }

@@ -863,10 +863,10 @@ export default function App() {
   };
   const axisIndexes = (axis: "row" | "column", target: SelectionTarget) =>
     axis === "row"
-      ? target.kind === "row"
+      ? target.kind === "row" || target.kind === "cell"
         ? target.rowTargets
         : boundedIndexes([target.anchor.row], sheet.rows.length)
-      : target.kind === "column"
+      : target.kind === "column" || target.kind === "cell"
         ? target.columnTargets
         : boundedIndexes([target.anchor.col], sheet.columnCount);
   const structuralReason = (indexes: number[], insertion = false) =>
@@ -1477,7 +1477,11 @@ export default function App() {
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
       commitOpenEditor();
-      void file.saveFile();
+      if (event.shiftKey) {
+        void file.saveAs();
+      } else {
+        void file.saveFile();
+      }
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
       setSearchOpen(true);
@@ -1908,6 +1912,8 @@ export default function App() {
         columnCount={sheet.columnCount}
         selection={selectionState.selection}
         range={selectionState.range}
+        selectedRowIndexes={selectedRows}
+        selectedColumnIndexes={selectedColumns}
         visibleRowCount={filter.hasFilters ? rowSourceIndexes.length : undefined}
         filteredColumns={activeFilterColumns}
         onClearFilters={() => {
