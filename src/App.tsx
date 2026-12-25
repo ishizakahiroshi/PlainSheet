@@ -16,7 +16,13 @@ import { NoticeBar } from "./components/NoticeBar";
 import { SearchPanel, type SearchOptions } from "./components/SearchPanel";
 import { SEARCH_TIMEOUT_MS, useSearchHits } from "./hooks/useSearchHits";
 import { replaceOffThread, type ReplaceOutcome } from "./lib/replaceOffThread";
-import { buildMatcher, replaceInRows, type ReplaceResult, type SearchHit } from "./lib/search";
+import {
+  buildMatcher,
+  firstHitFrom,
+  replaceInRows,
+  type ReplaceResult,
+  type SearchHit,
+} from "./lib/search";
 import type { ReplaceRequest } from "./lib/search.worker";
 import { GlideSheet } from "./components/GlideSheet";
 import { columnName } from "./lib/columns";
@@ -77,7 +83,10 @@ import {
   boundedIndexes,
   indexesBetween,
   isContiguous,
+  isContiguousIn,
+  pasteRows,
   resolveTarget,
+  shortRanges,
   targetContiguous,
   targetGrid,
   targetHasContent,
@@ -649,7 +658,7 @@ export default function App() {
         : null,
     [filter, sheet.rows],
   );
-  const search = useSearchHits(sheet.rows, query, searchOptions, filteredRowSet);
+  const search = useSearchHits(sheet.rows, searchOpen ? query : "", searchOptions, filteredRowSet);
   const searchHits = search.hits;
   useEffect(() => {
     if (search.timedOut) {
@@ -663,10 +672,7 @@ export default function App() {
   const activeSearchHit = searchHits[activeSearchIndex]
     ? `${searchHits[activeSearchIndex].row}:${searchHits[activeSearchIndex].col}`
     : null;
-
-  useEffect(() => {
-    setSearchScrollNonce((nonce) => nonce + 1);
-  }, [query, searchOptions]);
+  const searchStart = useRef<"none" | "index" | "scroll">("none");
 
   const currentValue =
     sheet.rows[selectionState.selection.row]?.[selectionState.selection.col] ?? "";
@@ -741,6 +747,56 @@ export default function App() {
     apply();
     setView((current) => ({ ...current, keptRows: [] }));
   };
+  const hiddenRowCount = sheet.rows.length - rowSourceIndexes.length;
+  const clearFiltersRef = useRef(() => {});
+  clearFiltersRef.current = () => {
+    if (!filter.hasFilters) return;
+    changeFilter(filter.clearAll);
+    focusGrid();
+  };
+  const refuse = (reason: string) => {
+    if (
+      filter.hasFilters &&
+      (reason === t("filteredRowOps") ||
+        reason === t("filteredColumnOps") ||
+        reason === t("filteredHidden"))
+    ) {
+      showToast(reason, {
+        label: t("filterAll"),
+        run: () => clearFiltersRef.current(),
+      });
+      return;
+    }
+    showToast(reason);
+  };
+  const bulkTarget = (target: SelectionTarget): SelectionTarget => {
+    if (!filter.hasFilters || !headerRow) return target;
+    const rows = target.rows.length >= 2 ? target.rows.filter((r) => r !== 0) : target.rows;
+    const rowTargets =
+      target.rowTargets.length >= 2
+        ? target.rowTargets.filter((r) => r !== 0)
+        : target.rowTargets;
+    if (rows === target.rows && rowTargets === target.rowTargets) return target;
+    return { ...target, rows, rowTargets };
+  };
+  const undoEntryRef = useRef<(documentId: string, entry: HistoryEntry | null) => void>(() => {});
+  const undoAction = (): NoticeAction => {
+    const documentId = workspace.activeId;
+    const entry = history.lastEntry();
+    return {
+      label: t("toastUndo"),
+      run: () => undoEntryRef.current(documentId, entry),
+    };
+  };
+  const notifyFiltered = (
+    key: "filteredCleared" | "filteredCut" | "filteredDeleted" | "filteredPasted" | "filteredFilled",
+    count: number,
+  ) => {
+    if (!filter.hasFilters) return;
+    const min = key === "filteredDeleted" ? 1 : 2;
+    if (count < min) return;
+    showToast(t(key, { count, hidden: hiddenRowCount }), undoAction());
+  };
   const isTooFar = (row: number, col: number): boolean =>
     row < 0 ||
     col < 0 ||
@@ -758,7 +814,7 @@ export default function App() {
         return;
       }
       if (filter.hasFilters && row < sheet.rows.length && !rowSourceIndexes.includes(row)) {
-        showToast(t("filteredEdit"));
+        refuse(t("filteredHidden"));
         return;
       }
       if (
@@ -874,37 +930,45 @@ export default function App() {
     }
   };
   const contentReason = (target: SelectionTarget) =>
-    !target.rows.length || !target.columns.length
-      ? t("virtualTarget")
-      : filter.hasFilters
-        ? t("filteredEdit")
-        : undefined;
+    !target.rows.length || !target.columns.length ? t("virtualTarget") : undefined;
   const clearSelectedCells = (target = actionTarget(), cut = false) => {
-    const reason = contentReason(target);
+    const scoped = bulkTarget(target);
+    const reason = contentReason(scoped);
     if (!guardMenu() || reason) {
       if (reason) showToast(reason);
       return;
     }
-    if (!targetHasContent(sheet.rows, target)) return;
+    if (!targetHasContent(sheet.rows, scoped)) return;
     recordBeforeChange();
     // A cut remembers the rows it empties, so pasting them moves their records.
-    if (cut) sheet.cutTargets(target.rows, target.columns);
-    else sheet.clearTargets(target.rows, target.columns);
+    if (cut) sheet.cutTargets(scoped.rows, scoped.columns);
+    else sheet.clearTargets(scoped.rows, scoped.columns);
+    if (filter.hasFilters) {
+      const colSet = new Set(scoped.columns);
+      keepEditedRows(
+        scoped.rows.map((row) => ({
+          row,
+          values: (sheet.rows[row] ?? []).map((cell, col) => (colSet.has(col) ? "" : cell)),
+        })),
+      );
+      notifyFiltered(cut ? "filteredCut" : "filteredCleared", scoped.rows.length);
+    }
   };
   const cutSelection = async (target = actionTarget()) => {
-    const reason = contentReason(target);
+    const scoped = bulkTarget(target);
+    const reason = contentReason(scoped);
     if (reason || !guardMenu()) {
       if (reason) showToast(reason);
       return;
     }
     const id = workspace.activeId,
       rev = revision.current.value;
-    if (await copySelection(target)) {
+    if (await copySelection(scoped)) {
       if (!validSnapshot(id, rev)) {
         showToast(t("staleTarget"));
         return;
       }
-      clearSelectedCells(target, true);
+      clearSelectedCells(scoped, true);
     }
   };
   // Only the immediate append row/column may expand the model. The distant
@@ -915,7 +979,9 @@ export default function App() {
       : undefined;
   const pasteReason = (target: SelectionTarget) =>
     filter.hasFilters
-      ? t("filteredEdit")
+      ? !isContiguousIn(target.rows, rowSourceIndexes) || !isContiguous(target.columns)
+        ? t("contiguousRequired")
+        : pasteAnchorReason(target.anchor.row, target.anchor.col)
       : !targetContiguous(target)
         ? t("contiguousRequired")
         : pasteAnchorReason(target.anchor.row, target.anchor.col);
@@ -928,29 +994,63 @@ export default function App() {
     const height = grid.length,
       width = grid.reduce((max, r) => Math.max(max, r.length), 0);
     if (!height || !width) return;
-    if (row + height > MAX_GRID_ROWS || col + width > MAX_GRID_COLS) {
+    const destRows = filter.hasFilters
+      ? pasteRows(row, height, rowSourceIndexes, sheet.rows.length)
+      : undefined;
+    if (filter.hasFilters && !destRows) {
+      const startIndex = rowSourceIndexes.indexOf(row);
+      const available = startIndex >= 0 ? rowSourceIndexes.length - startIndex : 0;
+      showToast(t("filteredPasteRows", { rows: height, available }));
+      return;
+    }
+    const lastDestRow = destRows ? destRows[destRows.length - 1]! : row + height - 1;
+    if (lastDestRow + 1 > MAX_GRID_ROWS || col + width > MAX_GRID_COLS) {
       showToast(t("boundedPaste"));
       return;
     }
     if (
-      view.hiddenRows.some((i) => i >= row && i < row + height) ||
+      (!filter.hasFilters && view.hiddenRows.some((i) => i >= row && i < row + height)) ||
       view.hiddenColumns.some((i) => i >= col && i < col + width)
     ) {
       showToast(t("hiddenPaste"));
       return;
     }
+    const rowForOffset = (ri: number) => (destRows ? destRows[ri]! : row + ri);
     const shapeChanged =
-      row + height > sheet.rows.length ||
-      grid.some((_, ri) => col + width > (sheet.rows[row + ri]?.length ?? 0));
+      lastDestRow + 1 > sheet.rows.length ||
+      grid.some((_, ri) => col + width > (sheet.rows[rowForOffset(ri)]?.length ?? 0));
     if (
       !shapeChanged &&
       !grid.some((r, ri) =>
-        r.some((value, ci) => (sheet.rows[row + ri]?.[col + ci] ?? "") !== value),
+        r.some((value, ci) => (sheet.rows[rowForOffset(ri)]?.[col + ci] ?? "") !== value),
       )
     )
       return;
     recordBeforeChange();
-    const pasted = sheet.pasteGrid(row, col, grid);
+    const pasted = sheet.pasteGrid(row, col, grid, destRows ?? undefined);
+    if (filter.hasFilters) {
+      const changes: { row: number; values: CellValue[] }[] = [];
+      const appliedRows = destRows!;
+      for (let ri = 0; ri < grid.length; ri += 1) {
+        const destRow = appliedRows[ri]!;
+        const nextRow = [...(sheet.rows[destRow] ?? [])];
+        const neededLen = col + grid[ri]!.length;
+        while (nextRow.length < neededLen) {
+          nextRow.push("");
+        }
+        for (let ci = 0; ci < grid[ri]!.length; ci += 1) {
+          nextRow[col + ci] = grid[ri]![ci]!;
+        }
+        changes.push({ row: destRow, values: nextRow });
+      }
+      if (lastDestRow >= sheet.rows.length) {
+        for (let gapRow = sheet.rows.length; gapRow < appliedRows[0]!; gapRow += 1) {
+          changes.push({ row: gapRow, values: [] });
+        }
+      }
+      keepEditedRows(changes);
+      notifyFiltered("filteredPasted", height);
+    }
     selectionState.selectRange(pasted);
     setSelectedRows([]);
     setSelectedColumns([]);
@@ -988,16 +1088,21 @@ export default function App() {
       : target.kind === "column" || target.kind === "cell"
         ? target.columnTargets
         : boundedIndexes([target.anchor.col], sheet.columnCount);
-  const structuralReason = (indexes: number[], insertion = false) =>
-    filter.hasFilters
-      ? t("filteredEdit")
+  const structuralReason = (
+    axis: "row" | "column",
+    indexes: number[],
+    insertion = false,
+    deletion = false,
+  ) =>
+    filter.hasFilters && !(deletion && axis === "row")
+      ? t(axis === "row" ? "filteredRowOps" : "filteredColumnOps")
       : !indexes.length && !insertion
         ? t("virtualTarget")
         : undefined;
   const deleteReason = (axis: "row" | "column", target: SelectionTarget): string | undefined => {
     if (axis === "row" && target.kind === "column") return t("selectRowsFirst");
     if (axis === "column" && target.kind === "row") return t("selectColumnsFirst");
-    return structuralReason(axisIndexes(axis, target));
+    return structuralReason(axis, axisIndexes(axis, bulkTarget(target)), false, true);
   };
   const visibleSelection = (
     proposed: Selection,
@@ -1029,7 +1134,12 @@ export default function App() {
       col: choose(proposed.col, columnCount, nextView.hiddenColumns),
     };
   };
-  const remapState = (axis: "row" | "column", order: number[], selected: number[]) => {
+  const remapState = (
+    axis: "row" | "column",
+    order: number[],
+    selected: number[],
+    cursor?: number,
+  ) => {
     const mapping = new Map<number, number>();
     order.forEach((old, index) => {
       if (old >= 0 && !mapping.has(old)) mapping.set(old, index);
@@ -1062,13 +1172,15 @@ export default function App() {
         ? { row: selectionState.range?.startRow ?? 0 }
         : {}),
       [axis === "row" ? "row" : "col"]:
-        selected[0] ??
-        Math.min(
-          mapping.get(
-            axis === "row" ? selectionState.selection.row : selectionState.selection.col,
-          ) ?? 0,
-          Math.max(0, order.length - 1),
-        ),
+        cursor !== undefined
+          ? cursor
+          : (selected[0] ??
+            Math.min(
+              mapping.get(
+                axis === "row" ? selectionState.selection.row : selectionState.selection.col,
+              ) ?? 0,
+              Math.max(0, order.length - 1),
+            )),
     };
     const shownRows =
       axis === "row" && filter.hasFilters
@@ -1102,9 +1214,9 @@ export default function App() {
     if (!guardMenu()) return;
     const target = actionTarget(),
       indexes = axisIndexes(axis, target),
-      reason = structuralReason(indexes, true);
+      reason = structuralReason(axis, indexes, true);
     if (reason) {
-      showToast(reason);
+      refuse(reason);
       return;
     }
     const size = axis === "row" ? sheet.rows.length : sheet.columnCount;
@@ -1139,21 +1251,30 @@ export default function App() {
   const insertColumn = (offset: 0 | 1, typeNext = false) => insertAxis("column", offset, typeNext);
   const deleteAxisWithConfirm = (axis: "row" | "column") => {
     if (!guardMenu()) return;
-    const target = actionTarget(),
+    const rawTarget = actionTarget(),
+      target = axis === "row" ? bulkTarget(rawTarget) : rawTarget,
       indexes = axisIndexes(axis, target),
-      reason = deleteReason(axis, target);
+      reason = deleteReason(axis, rawTarget);
     if (reason) {
-      showToast(reason);
+      refuse(reason);
       return;
     }
     const id = workspace.activeId,
       rev = revision.current.value;
+    const message =
+      axis === "row" && filter.hasFilters
+        ? t("confirmFilteredRows", {
+            count: indexes.length,
+            ranges: shortRanges(indexes),
+            hidden: hiddenRowCount,
+          })
+        : t("confirmTargets", {
+            count: indexes.length,
+            ranges: targetRanges(indexes, axis === "column"),
+          });
     setPendingConfirm({
       fallbackFocus: contextMenu ? contextOriginRef.current : null,
-      message: t("confirmTargets", {
-        count: indexes.length,
-        ranges: targetRanges(indexes, axis === "column"),
-      }),
+      message,
       action: () => {
         if (!validSnapshot(id, rev)) {
           showToast(t("staleTarget"));
@@ -1162,10 +1283,27 @@ export default function App() {
         const size = axis === "row" ? sheet.rows.length : sheet.columnCount;
         const remove = new Set(indexes),
           order = indexesBetween(0, size - 1, size).filter((i) => !remove.has(i));
+        let cursor: number | undefined;
+        if (axis === "row" && filter.hasFilters) {
+          const remainingVisible = rowSourceIndexes.filter((i) => !remove.has(i));
+          const nearest = nearestVisibleRow(
+            indexes[indexes.length - 1]!,
+            remainingVisible,
+            size,
+            headerRow,
+          );
+          cursor =
+            nearest === size
+              ? order.length
+              : Math.max(0, order.indexOf(nearest));
+        }
         recordBeforeChange();
         if (axis === "row") sheet.deleteRows(indexes);
         else sheet.deleteColumns(indexes);
-        remapState(axis, order, []);
+        remapState(axis, order, [], cursor);
+        if (axis === "row" && filter.hasFilters) {
+          notifyFiltered("filteredDeleted", indexes.length);
+        }
         focusGrid();
       },
     });
@@ -1175,9 +1313,9 @@ export default function App() {
   const duplicateAxis = (axis: "row" | "column") => {
     if (!guardMenu()) return;
     const indexes = axisIndexes(axis, actionTarget()),
-      reason = structuralReason(indexes);
+      reason = structuralReason(axis, indexes);
     if (reason) {
-      showToast(reason);
+      refuse(reason);
       return;
     }
     const size = axis === "row" ? sheet.rows.length : sheet.columnCount,
@@ -1189,7 +1327,7 @@ export default function App() {
     remapState(axis, order, indexesBetween(base, base + indexes.length - 1, size + indexes.length));
   };
   const moveReason = (axis: "row" | "column", indexes: number[], delta: -1 | 1) => {
-    const structural = structuralReason(indexes);
+    const structural = structuralReason(axis, indexes);
     if (structural) return structural;
     if (!isContiguous(indexes)) return t("contiguousRequired");
     const first = indexes[0]!,
@@ -1209,7 +1347,7 @@ export default function App() {
     const indexes = axisIndexes(axis, actionTarget()),
       reason = moveReason(axis, indexes, delta);
     if (reason) {
-      showToast(reason);
+      refuse(reason);
       return;
     }
     const size = axis === "row" ? sheet.rows.length : sheet.columnCount,
@@ -1323,6 +1461,14 @@ export default function App() {
           ? normalizeRange(selectionState.range).endCol
           : selectionState.selection.col;
   const columnReason = currentColumn >= sheet.columnCount ? t("virtualTarget") : undefined;
+  const openFilter = (col: number, x: number, y: number) => {
+    if (col >= sheet.columnCount) {
+      showToast(t("virtualTarget"));
+      return;
+    }
+    setContextMenu(null);
+    setFilterPopover({ col, x, y });
+  };
   const openColumnFilter = (anchor: MenuAnchor) => {
     if (filterPopover) {
       setFilterPopover(null);
@@ -1332,7 +1478,7 @@ export default function App() {
       showToast(columnReason);
       return;
     }
-    setFilterPopover({ col: currentColumn, x: anchor.left, y: anchor.bottom + 4 });
+    openFilter(currentColumn, anchor.left, anchor.bottom + 4);
   };
   const toggleFreeze = () => {
     if (view.freezeColumns > 0) {
@@ -1357,7 +1503,8 @@ export default function App() {
   const rowMenu = (): readonly MenuEntry[] => {
     const target = liveTarget();
     const indexes = axisIndexes("row", target);
-    const insertReason = structuralReason(indexes, true);
+    const deleteIndexes = axisIndexes("row", bulkTarget(target));
+    const insertReason = structuralReason("row", indexes, true);
     return [
       {
         kind: "item",
@@ -1383,7 +1530,7 @@ export default function App() {
       {
         kind: "item",
         id: "row-delete",
-        label: t("deleteSelectedRows", { count: indexes.length }),
+        label: t("deleteSelectedRows", { count: deleteIndexes.length }),
         danger: true,
         reason: deleteReason("row", target),
         action: deleteRowWithConfirm,
@@ -1393,7 +1540,7 @@ export default function App() {
   const columnMenu = (): readonly MenuEntry[] => {
     const target = liveTarget();
     const indexes = axisIndexes("column", target);
-    const insertReason = structuralReason(indexes, true);
+    const insertReason = structuralReason("column", indexes, true);
     return [
       {
         kind: "item",
@@ -1493,6 +1640,18 @@ export default function App() {
     const previous = history.undo(snapshot());
     if (previous) replaceRowsFromHistory(previous);
   };
+  undoEntryRef.current = (documentId, entry) => {
+    if (
+      workspace.getActiveId() !== documentId ||
+      entry === null ||
+      history.lastEntry() !== entry
+    ) {
+      showToast(t("toastUndoStale"));
+      return;
+    }
+    runUndo();
+    focusGrid();
+  };
   const runRedo = () => {
     const next = history.redo(snapshot());
     if (next) replaceRowsFromHistory(next);
@@ -1512,7 +1671,7 @@ export default function App() {
         .filter((r) => r.sourceIndex >= row && r.sourceIndex <= endRow).length !==
         endRow - row + 1
     ) {
-      showToast(t("filteredEdit"));
+      refuse(t("filteredHidden"));
       return false;
     }
     const nextView = {
@@ -1584,6 +1743,28 @@ export default function App() {
     setActiveSearchIndex(nextIndex);
     if (hit && prepareNavigation(hit.row, hit.col, hit.row, hit.col, false)) {
       selectionState.selectCell(hit.row, hit.col, false);
+      setSearchScrollNonce((nonce) => nonce + 1);
+    }
+  });
+
+  useLayoutEffect(() => {
+    searchStart.current = "scroll";
+  }, [query, searchOptions, searchOpen]);
+
+  useLayoutEffect(() => {
+    if (searchStart.current === "none") {
+      searchStart.current = "index";
+    }
+  }, [workspace.activeId, loadNonce]);
+
+  useLayoutEffect(() => {
+    if (searchStart.current === "none" || !searchOpen || search.pending) {
+      return;
+    }
+    const mode = searchStart.current;
+    searchStart.current = "none";
+    setActiveSearchIndex(firstHitFrom(searchHits, selectionState.selection));
+    if (mode === "scroll" && searchHits.length > 0) {
       setSearchScrollNonce((nonce) => nonce + 1);
     }
   });
@@ -1664,11 +1845,21 @@ export default function App() {
     }
     recordBeforeChange();
     const next = cloneRows(sheet.rows);
+    const touchedRows = new Set<number>();
     for (const [row, col, value] of result.changes) {
       next[row]![col] = value;
+      touchedRows.add(row);
     }
     sheet.replaceRows(next, true, false);
-    showToast(t("toastSearchDone", { count: result.count }));
+    if (filter.hasFilters) {
+      keepEditedRows([...touchedRows].map((row) => ({ row, values: next[row]! })));
+      showToast(
+        t("filteredReplaced", { count: result.count, hidden: hiddenRowCount }),
+        undoAction(),
+      );
+    } else {
+      showToast(t("toastSearchDone", { count: result.count }));
+    }
   };
   // Which Replace all press is the newest in each tab: a result of an older
   // press that a newer one in the same tab overtook is dropped without a word,
@@ -1718,22 +1909,28 @@ export default function App() {
   };
 
   const replaceAll = () => {
-    if (filter.hasFilters) {
-      showToast(t("filteredEdit"));
-      return;
-    }
     if (search.timedOut || search.pending || !buildMatcher(query, searchOptions)) {
       if (search.timedOut) {
         showToast(t("toastSearchTooSlow"));
       }
       return;
     }
+    let hiddenRowsForReplace = view.hiddenRows;
+    if (filter.hasFilters) {
+      const visibleSet = new Set(rowSourceIndexes);
+      hiddenRowsForReplace = [];
+      for (let r = 0; r < sheet.rows.length; r += 1) {
+        if (!visibleSet.has(r)) {
+          hiddenRowsForReplace.push(r);
+        }
+      }
+    }
     const request: ReplaceAllRequest = {
       rows: sheet.rows,
       query,
       options: searchOptions,
       replacement,
-      hiddenRows: view.hiddenRows,
+      hiddenRows: hiddenRowsForReplace,
       hiddenColumns: view.hiddenColumns,
     };
     const press = ++replaceAllPresses.current;
@@ -1919,24 +2116,25 @@ export default function App() {
     add(t("clearCells"), () => clearSelectedCells(menuTarget), contentReason(menuTarget));
     const axis = menuTarget.kind === "column" ? "column" : "row";
     const indexes = axisIndexes(axis, menuTarget),
-      reason = structuralReason(indexes);
+      deleteIndexes = axis === "row" ? axisIndexes("row", bulkTarget(menuTarget)) : indexes,
+      reason = structuralReason(axis, indexes);
     add(
       t(axis === "row" ? "insertRowAbove" : "insertColLeft"),
       () => insertAxis(axis, 0),
-      structuralReason(indexes, true),
+      structuralReason(axis, indexes, true),
       Math.max(1, indexes.length),
     );
     add(
       t(axis === "row" ? "insertRowBelow" : "insertColRight"),
       () => insertAxis(axis, 1),
-      structuralReason(indexes, true),
+      structuralReason(axis, indexes, true),
       Math.max(1, indexes.length),
     );
     add(
       t(axis === "row" ? "deleteRow" : "deleteCol"),
       () => deleteAxisWithConfirm(axis),
-      reason,
-      indexes.length,
+      deleteReason(axis, menuTarget),
+      deleteIndexes.length,
     );
     add(t("duplicateTargets"), () => duplicateAxis(axis), reason, indexes.length);
     add(t("moveBefore"), () => moveAxis(axis, -1), moveReason(axis, indexes, -1), indexes.length);
@@ -1980,7 +2178,7 @@ export default function App() {
             label: t("filterEdit"),
             action: () => {
               if (!guardMenu()) return;
-              setFilterPopover({ col, x: contextMenu.x, y: contextMenu.y });
+              openFilter(col, contextMenu.x, contextMenu.y);
             },
             reason: !indexes.length ? t("virtualTarget") : undefined,
           },
@@ -1998,7 +2196,7 @@ export default function App() {
           label: t("filter"),
           action: () => {
             if (!guardMenu()) return;
-            setFilterPopover({ col, x: contextMenu.x, y: contextMenu.y });
+            openFilter(col, contextMenu.x, contextMenu.y);
           },
           reason: !indexes.length ? t("virtualTarget") : undefined,
         });
@@ -2228,12 +2426,11 @@ export default function App() {
             onPasteGrid={(startRow, startCol, grid) =>
               pasteGrid(startRow, startCol, grid, liveTarget())
             }
-            onFill={(updates) => {
+            onFill={(rawUpdates) => {
+              const updates = filter.hasFilters
+                ? rawUpdates.filter((u) => u.row < sheet.rows.length)
+                : rawUpdates;
               if (updates.length === 0) {
-                return;
-              }
-              if (filter.hasFilters) {
-                showToast(t("filteredEdit"));
                 return;
               }
               const hiddenRowSet = new Set(view.hiddenRows);
@@ -2277,14 +2474,22 @@ export default function App() {
               }
               // Widen only the rows the fill writes to, as ensureSize does for
               // edits: short rows of a ragged CSV keep their length.
+              const touchedRows = new Set<number>();
               for (const update of updates) {
                 const row = next[update.row]!;
                 while (row.length < update.col) {
                   row.push("");
                 }
+                if ((row[update.col] ?? "") !== update.value) {
+                  touchedRows.add(update.row);
+                }
                 row[update.col] = update.value;
               }
               sheet.replaceRows(next, true, false);
+              if (filter.hasFilters && touchedRows.size > 0) {
+                keepEditedRows([...touchedRows].map((row) => ({ row, values: next[row]! })));
+                notifyFiltered("filteredFilled", touchedRows.size);
+              }
             }}
             onCut={() => void cutSelection()}
             onCopy={() => void copySelection()}
@@ -2292,7 +2497,7 @@ export default function App() {
             onClear={() => clearSelectedCells()}
             onOpenContextMenu={openContextMenu}
             onHeaderMenuClick={(col, bounds) => {
-              openContextMenu("column", 0, col, bounds.x, bounds.y + bounds.height);
+              openFilter(col, bounds.x, bounds.y + bounds.height);
             }}
           />
         </>
@@ -2314,6 +2519,7 @@ export default function App() {
         selectedColumnIndexes={selectedColumns}
         visibleRowCount={filter.hasFilters ? rowSourceIndexes.length : undefined}
         filteredColumns={activeFilterColumns}
+        columnNames={columnNames}
         onClearFilters={() => changeFilter(filter.clearAll)}
         keptRowCount={unmatchedKeptRows.length}
         onRefilter={() => {
@@ -2338,10 +2544,16 @@ export default function App() {
         rows={sheet.rows}
         selected={columnFilterSelected}
         headerRow={headerRow}
+        columnNames={columnNames}
         onApply={(col, allowed) => {
           changeFilter(() => filter.setColumnFilter(col, allowed));
           focusGrid();
         }}
+        onSort={(col, direction) => {
+          applySort(col, direction);
+          focusGrid();
+        }}
+        onOpenColumnMenu={(col, x, y) => openContextMenu("column", 0, col, x, y)}
         onClose={() => setFilterPopover(null)}
       />
       <ConfirmDialog

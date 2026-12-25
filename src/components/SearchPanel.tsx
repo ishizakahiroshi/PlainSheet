@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Replace, ReplaceAll, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../lib/i18n";
 
 export type SearchOptions = {
@@ -41,9 +41,13 @@ export function SearchPanel({
   onClose,
 }: SearchPanelProps) {
   const findInputRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  const [draft, setDraft] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
+      composing.current = false;
+      setDraft(null);
       // Ctrl+F / Ctrl+H should land keystrokes in the find box, not the grid.
       findInputRef.current?.focus();
       findInputRef.current?.select();
@@ -59,9 +63,24 @@ export function SearchPanel({
       <input
         ref={findInputRef}
         aria-label={t("findPlaceholder")}
-        value={query}
+        value={draft ?? query}
         placeholder={t("findPlaceholder")}
-        onChange={(event) => onQueryChange(event.target.value)}
+        onCompositionStart={(event) => {
+          composing.current = true;
+          setDraft(event.currentTarget.value);
+        }}
+        onChange={(event) => {
+          if (composing.current) {
+            setDraft(event.target.value);
+          } else {
+            onQueryChange(event.target.value);
+          }
+        }}
+        onCompositionEnd={(event) => {
+          composing.current = false;
+          setDraft(null);
+          onQueryChange(event.currentTarget.value);
+        }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter" && event.shiftKey) {
@@ -78,6 +97,18 @@ export function SearchPanel({
         value={replacement}
         placeholder={t("replacePlaceholder")}
         onChange={(event) => onReplacementChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Enter" && event.shiftKey) {
+            event.preventDefault();
+            onPrevious();
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            onReplace();
+          } else if (event.key === "Escape") {
+            onClose();
+          }
+        }}
       />
       <label className="checkControl">
         <input
@@ -98,7 +129,11 @@ export function SearchPanel({
         <span>{t("caseSensitive")}</span>
       </label>
       <div className="searchPanel__count">
-        {total === 0 ? t("noMatches") : t("matchCount", { current: current + 1, total })}
+        {query === ""
+          ? ""
+          : total === 0
+            ? t("noMatches")
+            : t("matchCount", { current: current + 1, total })}
       </div>
       <button
         type="button"

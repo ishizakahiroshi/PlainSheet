@@ -183,6 +183,6 @@ describe("filter visibility, status, and editing UX", () => {
 
     const filterLabel = t("filteredColumns", { columns: "A" });
     fireEvent.click(screen.getByRole("button", { name: `${t("filterAll")} (${filterLabel})` }));
-    expect([readCell(1, 0), readCell(1, 1), readCell(1, 2)]).toEqual(["one", "two", "three"]);
+    expect([readCell(1, 0), readCell(1, 1), readCell(1, 2)]).toEqual(["x", "two", "y"]);
   });
 });

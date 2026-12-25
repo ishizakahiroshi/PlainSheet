@@ -21,6 +21,43 @@ export const boundedIndexes = (indexes: readonly number[], size: number): number
   );
 export const isContiguous = (indexes: readonly number[]): boolean =>
   indexes.every((value, index) => index === 0 || value === indexes[index - 1]! + 1);
+export function isContiguousIn(indexes: readonly number[], visible: readonly number[]): boolean {
+  if (indexes.length <= 1) {
+    return true;
+  }
+  const positions = new Map<number, number>();
+  visible.forEach((value, index) => positions.set(value, index));
+  let previous: number | undefined;
+  for (const value of indexes) {
+    const pos = positions.get(value);
+    if (pos === undefined) {
+      return false;
+    }
+    if (previous !== undefined && pos !== previous + 1) {
+      return false;
+    }
+    previous = pos;
+  }
+  return true;
+}
+export function pasteRows(
+  anchorRow: number,
+  height: number,
+  visible: readonly number[],
+  rowCount: number,
+): number[] | null {
+  if (height <= 0) {
+    return [];
+  }
+  if (anchorRow >= rowCount) {
+    return Array.from({ length: height }, (_, index) => anchorRow + index);
+  }
+  const start = visible.indexOf(anchorRow);
+  if (start < 0 || start + height > visible.length) {
+    return null;
+  }
+  return visible.slice(start, start + height);
+}
 export const indexesBetween = (start: number, end: number, size: number): number[] => {
   const low = Math.max(0, Math.min(start, end));
   const high = Math.min(size - 1, Math.max(start, end));
@@ -169,4 +206,19 @@ export function targetRanges(indexes: number[], columns = false): string {
     ranges.push(start === end ? label(start) : `${label(start)}–${label(end)}`);
   }
   return ranges.join(", ");
+}
+
+export function shortRanges(indexes: number[], columns = false, limit = 5): string {
+  const label = (i: number) => (columns ? columnName(i) : String(i + 1));
+  const ranges: string[] = [];
+  for (let i = 0; i < indexes.length; i++) {
+    const start = indexes[i]!;
+    let end = start;
+    while (i + 1 < indexes.length && indexes[i + 1] === end + 1) end = indexes[++i]!;
+    ranges.push(start === end ? label(start) : `${label(start)}–${label(end)}`);
+  }
+  if (ranges.length <= limit) {
+    return ranges.join(", ");
+  }
+  return `${ranges.slice(0, limit).join(", ")} …`;
 }

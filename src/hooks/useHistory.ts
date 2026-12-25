@@ -96,6 +96,11 @@ export function useHistory() {
     setRedoStack(nextRedo);
   }
 
+  function lastEntry(): HistoryEntry | null {
+    const stack = undoRef.current;
+    return stack.length > 0 ? stack[stack.length - 1]! : null;
+  }
+
   return {
     canUndo: undoStack.length > 0,
     canRedo: redoStack.length > 0,
@@ -105,6 +110,7 @@ export function useHistory() {
     reset,
     snapshot,
     restore,
+    lastEntry,
   };
 }
 

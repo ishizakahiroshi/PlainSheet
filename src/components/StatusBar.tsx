@@ -1,8 +1,10 @@
 import { useMemo } from "react";
 import { t } from "../lib/i18n";
 import { normalizeRange } from "../lib/clipboard";
-import { columnName } from "../lib/columns";
+import { columnTitle } from "../lib/headerNames";
 import type { CellValue, Range, Selection, SheetMeta } from "../types/sheet";
+
+const EMPTY_NAMES: readonly string[] = [];
 
 type StatusBarProps = {
   rows: CellValue[][];
@@ -13,6 +15,7 @@ type StatusBarProps = {
   selectedColumnIndexes?: readonly number[];
   visibleRowCount?: number;
   filteredColumns?: readonly number[];
+  columnNames?: readonly string[];
   onClearFilters?: () => void;
   keptRowCount?: number;
   onRefilter?: () => void;
@@ -47,6 +50,7 @@ export function StatusBar({
   selectedColumnIndexes,
   visibleRowCount,
   filteredColumns,
+  columnNames = EMPTY_NAMES,
   onClearFilters,
   keptRowCount,
   onRefilter,
@@ -121,7 +125,9 @@ export function StatusBar({
       ? meta.format.toUpperCase()
       : t("csvLabel", { delimiter: meta.delimiter === "\t" ? "TSV" : meta.delimiter });
   const filteredLabel = filteredColumns?.length
-    ? t("filteredColumns", { columns: filteredColumns.map(columnName).join(", ") })
+    ? t("filteredColumns", {
+        columns: filteredColumns.map((col) => columnTitle(col, columnNames)).join(", "),
+      })
     : null;
 
   return (

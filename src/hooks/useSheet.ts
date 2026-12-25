@@ -215,18 +215,46 @@ export function useSheet() {
     startRow: number,
     startCol: number,
     grid: CellValue[][],
+    targetRows?: readonly number[],
   ): Exclude<Range, null> {
     const rowCount = Math.max(grid.length, 1);
     // reduce instead of Math.max(...spread): a huge pasted grid would exceed
     // the engine's call-argument limit and throw mid-paste.
     const colCount = grid.reduce((max, row) => Math.max(max, row.length), 1);
+    if (targetRows && targetRows.length > 0) {
+      const next = cloneRows(rows);
+      const maxRow = targetRows.reduce((max, index) => Math.max(max, index), 0);
+      while (next.length <= maxRow) {
+        next.push([]);
+      }
+      for (let rowOffset = 0; rowOffset < grid.length; rowOffset += 1) {
+        const destRow = targetRows[rowOffset];
+        if (destRow === undefined) continue;
+        const line = next[destRow]!;
+        const neededCols = startCol + grid[rowOffset]!.length;
+        while (line.length < neededCols) {
+          line.push("");
+        }
+        for (let colOffset = 0; colOffset < grid[rowOffset]!.length; colOffset += 1) {
+          line[startCol + colOffset] = grid[rowOffset]![colOffset]!;
+        }
+      }
+      carryCutRows(next, (index) => targetRows[index], grid);
+      replaceRows(next, true, false);
+      return {
+        startRow: targetRows[0]!,
+        startCol,
+        endRow: targetRows[targetRows.length - 1]!,
+        endCol: startCol + colCount - 1,
+      };
+    }
     const next = ensureSize(rows, startRow + rowCount, startCol + colCount, startRow);
     for (let rowOffset = 0; rowOffset < grid.length; rowOffset += 1) {
       for (let colOffset = 0; colOffset < grid[rowOffset].length; colOffset += 1) {
         next[startRow + rowOffset][startCol + colOffset] = grid[rowOffset][colOffset];
       }
     }
-    carryCutRows(next, startRow, grid);
+    carryCutRows(next, (index) => startRow + index, grid);
     replaceRows(next, true, false);
     return {
       startRow,
@@ -273,7 +301,11 @@ export function useSheet() {
   // when the cut line shows its cells again, after the cut was undone (the
   // restored state has no memo: a paste is a copy), or after one paste has
   // moved the rows (undoing that paste brings the memo back).
-  function carryCutRows(next: CellValue[][], startRow: number, grid: CellValue[][]): void {
+  function carryCutRows(
+    next: CellValue[][],
+    rowAt: (gridRow: number) => number | undefined,
+    grid: CellValue[][],
+  ): void {
     const cut = lastCut.current;
     if (!cut) return;
     const lineOf = new Map<number, number>();
@@ -284,9 +316,9 @@ export function useSheet() {
     const moves: { from: number; to: number; id: number }[] = [];
     for (const entry of cut) {
       const from = lineOf.get(entry.id);
-      const to = startRow + entry.gridRow;
+      const to = rowAt(entry.gridRow);
       const pasted = grid[entry.gridRow];
-      if (from === undefined || !pasted || to >= next.length) continue;
+      if (from === undefined || to === undefined || !pasted || to >= next.length) continue;
       if (!sameCells(pasted, entry.cells) || !sameCells(next[to]!, entry.row)) continue;
       if (sameCells(next[from]!, entry.row)) continue;
       moves.push({ from, to, id: entry.id });

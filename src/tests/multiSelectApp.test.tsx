@@ -527,6 +527,9 @@ describe("view, keyboard, and asynchronous integration", () => {
     expect(screen.getByRole("menu")).toHaveTextContent("Rows 1, 3");
     expect(
       within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Clear/ }),
+    ).toBeEnabled();
+    expect(
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Duplicate/ }),
     ).toBeDisabled();
     await action(/^Copy/);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("A\nC");
@@ -697,7 +700,7 @@ describe("consolidated review regressions: source targets and persisted shape", 
       expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("A1");
       expect(screen.getByRole("textbox", { name: "Cell content" })).toHaveValue("keep");
       expect(grid().gridSelection?.current?.cell).toEqual([0, 0]);
-      expect(screen.getByRole("status")).toHaveTextContent("Clear filters before editing");
+      expect(screen.getByRole("status")).toHaveTextContent("That row is hidden by the filter");
     }
     const formula = screen.getByRole("textbox", { name: "Cell content" });
     act(() => formula.focus());

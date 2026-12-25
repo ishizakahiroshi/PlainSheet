@@ -9,6 +9,16 @@ export type SearchHit = {
 export const SEARCH_HIT_CAP = 5000;
 const MAX_QUERY_LENGTH = 2000;
 
+export function firstHitFrom(
+  hits: readonly SearchHit[],
+  from: { row: number; col: number },
+): number {
+  const index = hits.findIndex(
+    (hit) => hit.row > from.row || (hit.row === from.row && hit.col >= from.col),
+  );
+  return index < 0 ? 0 : index;
+}
+
 export function findSearchHits(
   rows: readonly (readonly CellValue[])[],
   query: string,
