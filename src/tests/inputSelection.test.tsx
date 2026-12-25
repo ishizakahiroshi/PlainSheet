@@ -248,10 +248,10 @@ describe("Ctrl+Shift+S", () => {
 
   it("shows the key on the Save As button", async () => {
     await start();
-    expect(screen.getByRole("button", { name: "Save As" })).toHaveAttribute(
-      "title",
-      "Save As (Ctrl+Shift+S)",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save menu" }));
+    const saveAs = screen.getByRole("menuitem", { name: "Save As" });
+    expect(saveAs).toHaveTextContent("Ctrl+Shift+S");
+    expect(saveAs).toHaveAttribute("aria-keyshortcuts", "Control+Shift+S");
   });
 
   it("lists the key in Help", async () => {
@@ -290,7 +290,8 @@ describe("row and column actions on a cell range", () => {
   it("deletes every row of the range from the toolbar", async () => {
     await start();
     rectangle(1, 1, 2, 3);
-    fireEvent.click(screen.getByRole("button", { name: "Delete row" }));
+    fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete selected rows (3)" }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Delete 3 targets: 2–4");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
@@ -353,7 +354,8 @@ describe("row and column actions on a cell range", () => {
   it("deletes every column of the range from the toolbar", async () => {
     await start();
     rectangle(1, 1, 2, 3);
-    fireEvent.click(screen.getByRole("button", { name: "Delete column" }));
+    fireEvent.click(screen.getByRole("button", { name: "Column menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete selected columns (2)" }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Delete 2 targets: B–C");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
@@ -363,7 +365,8 @@ describe("row and column actions on a cell range", () => {
   it("limits the target to stored rows", async () => {
     await start();
     rectangle(0, 6, 1, 4);
-    fireEvent.click(screen.getByRole("button", { name: "Delete row" }));
+    fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete selected rows (2)" }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Delete 2 targets: 7–8");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
@@ -377,7 +380,8 @@ describe("row and column actions on a cell range", () => {
     await action(/^Hide/);
     // Visible rows 1..3 correspond to source rows 1, 3, 4 (A2..A5 with row 3 hidden).
     rectangle(0, 1, 1, 3);
-    fireEvent.click(screen.getByRole("button", { name: "Delete row" }));
+    fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete selected rows (3)" }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Delete 3 targets: 2, 4–5");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
@@ -388,11 +392,28 @@ describe("row and column actions on a cell range", () => {
   it("still targets one row for a single cell", async () => {
     await start();
     rectangle(1, 4, 1, 1);
-    fireEvent.click(screen.getByRole("button", { name: "Delete row" }));
+    fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete selected rows (1)" }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Delete 1 targets: 5");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(data(7).map((row) => row[0])).toEqual(["R1", "R2", "R3", "R4", "R6", "R7", "R8"]);
+  });
+
+  it("does not offer to delete the other axis of a whole selection", async () => {
+    await start();
+    selection("column", [1]);
+    fireEvent.click(screen.getByRole("button", { name: "Row menu" }));
+    const rowDelete = screen.getByRole("menuitem", { name: /^Delete selected rows/ });
+    expect(rowDelete).toBeDisabled();
+    expect(rowDelete).toHaveTextContent("Select rows first");
+    fireEvent.keyDown(rowDelete, { key: "Escape" });
+
+    selection("row", [2]);
+    fireEvent.click(screen.getByRole("button", { name: "Column menu" }));
+    const colDelete = screen.getByRole("menuitem", { name: /^Delete selected columns/ });
+    expect(colDelete).toBeDisabled();
+    expect(colDelete).toHaveTextContent("Select columns first");
   });
 });
 
@@ -482,7 +503,8 @@ describe("status bar totals of whole rows and columns", () => {
   it("counts the rows an insert selected", async () => {
     await start(numericRows());
     selection("row", [0, 1]);
-    fireEvent.click(screen.getByRole("button", { name: "Insert row" }));
+    await context(-1, 1);
+    await action(/^Insert row below/);
     expect(screen.getByRole("contentinfo")).toHaveTextContent("2×3 selected");
   });
 

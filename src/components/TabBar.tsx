@@ -24,9 +24,22 @@ export function TabBar({ documents, activeId, onSelect, onClose, onNew }: TabBar
     }
   }, [activeId, documents]);
 
+  useLayoutEffect(() => {
+    tabsRef.current.get(activeId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeId, documents.length]);
+
   return (
     <div className="tabBar">
-      <div className="tabBar__tabs" role="tablist" aria-label={t("tabsLabel")}>
+      <div
+        className="tabBar__tabs"
+        role="tablist"
+        aria-label={t("tabsLabel")}
+        onWheel={(event) => {
+          if (event.deltaX === 0 && event.deltaY !== 0) {
+            event.currentTarget.scrollLeft += event.deltaY;
+          }
+        }}
+      >
         {documents.map((doc, index) => {
           const active = doc.id === activeId;
           const label = doc.meta.fileName ?? t("untitled");
@@ -78,7 +91,7 @@ export function TabBar({ documents, activeId, onSelect, onClose, onNew }: TabBar
                 }}
               >
                 <span className="tabBar__label" title={doc.meta.filePath ?? label}>
-                  {doc.meta.dirty ? "● " : ""}
+                  {doc.meta.dirty ? <span className="tabBar__dirty">{"● "}</span> : null}
                   {label}
                 </span>
               </button>
@@ -101,7 +114,13 @@ export function TabBar({ documents, activeId, onSelect, onClose, onNew }: TabBar
           );
         })}
       </div>
-      <button type="button" className="tabBar__add" aria-label={t("newTab")} onClick={onNew}>
+      <button
+        type="button"
+        className="tabBar__add"
+        aria-label={t("newSheet")}
+        title={t("newSheet")}
+        onClick={onNew}
+      >
         <Plus size={14} aria-hidden="true" />
       </button>
     </div>

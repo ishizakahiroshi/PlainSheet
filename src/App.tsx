@@ -31,6 +31,7 @@ import { isBlankRows } from "./lib/blankSheet";
 import { confirmDiscard } from "./lib/confirm";
 import { setLocale, t } from "./lib/i18n";
 import { nearestVisibleRow, updateKeptRows } from "./lib/keptRows";
+import type { MenuAnchor, MenuEntry } from "./lib/menu";
 import {
   dropDocumentNotices,
   loadToast,
@@ -994,6 +995,11 @@ export default function App() {
       : !indexes.length && !insertion
         ? t("virtualTarget")
         : undefined;
+  const deleteReason = (axis: "row" | "column", target: SelectionTarget): string | undefined => {
+    if (axis === "row" && target.kind === "column") return t("selectRowsFirst");
+    if (axis === "column" && target.kind === "row") return t("selectColumnsFirst");
+    return structuralReason(axisIndexes(axis, target));
+  };
   const visibleSelection = (
     proposed: Selection,
     nextView: SheetView,
@@ -1093,7 +1099,7 @@ export default function App() {
           : remapOther(selectedColumns, sheet.columnCount),
     );
   };
-  const insertAxis = (axis: "row" | "column", offset: 0 | 1) => {
+  const insertAxis = (axis: "row" | "column", offset: 0 | 1, typeNext = false) => {
     if (!guardMenu()) return;
     const target = actionTarget(),
       indexes = axisIndexes(axis, target),
@@ -1114,14 +1120,29 @@ export default function App() {
     recordBeforeChange();
     if (axis === "row") sheet.insertRows(base, count);
     else sheet.insertColumns(base, count);
-    remapState(axis, order, indexesBetween(base, base + count - 1, size + count));
+    if (typeNext) {
+      remapState(axis, order, []);
+      const nextRow = axis === "row" ? base : selectionState.selection.row;
+      const nextCol = axis === "row" ? (columnSourceIndexes[0] ?? 0) : base;
+      setSelectedRows([]);
+      setSelectedColumns([]);
+      selectionState.setSelection({ row: nextRow, col: nextCol });
+      setFocusCell((current) => ({
+        row: nextRow,
+        col: nextCol,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
+    } else {
+      remapState(axis, order, indexesBetween(base, base + count - 1, size + count));
+    }
   };
-  const insertRow = (offset: 0 | 1) => insertAxis("row", offset);
-  const insertColumn = (offset: 0 | 1) => insertAxis("column", offset);
+  const insertRow = (offset: 0 | 1, typeNext = false) => insertAxis("row", offset, typeNext);
+  const insertColumn = (offset: 0 | 1, typeNext = false) => insertAxis("column", offset, typeNext);
   const deleteAxisWithConfirm = (axis: "row" | "column") => {
     if (!guardMenu()) return;
-    const indexes = axisIndexes(axis, actionTarget()),
-      reason = structuralReason(indexes);
+    const target = actionTarget(),
+      indexes = axisIndexes(axis, target),
+      reason = deleteReason(axis, target);
     if (reason) {
       showToast(reason);
       return;
@@ -1146,6 +1167,7 @@ export default function App() {
         if (axis === "row") sheet.deleteRows(indexes);
         else sheet.deleteColumns(indexes);
         remapState(axis, order, []);
+        focusGrid();
       },
     });
   };
@@ -1286,6 +1308,167 @@ export default function App() {
       }
     });
   };
+  const freezeColumnsTo = (count: number) => {
+    if (!guardMenu() || view.freezeColumns === count) return;
+    recordBeforeChange();
+    setView({ ...currentView, freezeColumns: count });
+  };
+  const currentColumn =
+    selectedColumns.length > 0 ? Math.min(...selectedColumns) : selectionState.selection.col;
+  const freezeUpTo =
+    selectedColumns.length > 0
+      ? Math.max(...selectedColumns)
+      : selectedRows.length > 0
+        ? selectionState.selection.col
+        : selectionState.range
+          ? normalizeRange(selectionState.range).endCol
+          : selectionState.selection.col;
+  const columnReason = currentColumn >= sheet.columnCount ? t("virtualTarget") : undefined;
+  const openColumnFilter = (anchor: MenuAnchor) => {
+    if (filterPopover) {
+      setFilterPopover(null);
+      return;
+    }
+    if (columnReason) {
+      showToast(columnReason);
+      return;
+    }
+    setFilterPopover({ col: currentColumn, x: anchor.left, y: anchor.bottom + 4 });
+  };
+  const toggleFreeze = () => {
+    if (view.freezeColumns > 0) {
+      freezeColumnsTo(0);
+      return;
+    }
+    if (freezeUpTo >= sheet.columnCount) {
+      showToast(t("virtualTarget"));
+      return;
+    }
+    freezeColumnsTo(freezeUpTo + 1);
+  };
+  const saveMenu = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "save-as",
+      label: t("saveAs"),
+      shortcut: "Ctrl+Shift+S",
+      action: () => void file.saveAs(),
+    },
+  ];
+  const rowMenu = (): readonly MenuEntry[] => {
+    const target = liveTarget();
+    const indexes = axisIndexes("row", target);
+    const insertReason = structuralReason(indexes, true);
+    return [
+      {
+        kind: "item",
+        id: "row-above",
+        label: t("insertRowAbove"),
+        reason: insertReason,
+        action: () => {
+          insertRow(0, true);
+          focusGrid();
+        },
+      },
+      {
+        kind: "item",
+        id: "row-below",
+        label: t("insertRowBelow"),
+        reason: insertReason,
+        action: () => {
+          insertRow(1, true);
+          focusGrid();
+        },
+      },
+      { kind: "separator" },
+      {
+        kind: "item",
+        id: "row-delete",
+        label: t("deleteSelectedRows", { count: indexes.length }),
+        danger: true,
+        reason: deleteReason("row", target),
+        action: deleteRowWithConfirm,
+      },
+    ];
+  };
+  const columnMenu = (): readonly MenuEntry[] => {
+    const target = liveTarget();
+    const indexes = axisIndexes("column", target);
+    const insertReason = structuralReason(indexes, true);
+    return [
+      {
+        kind: "item",
+        id: "column-left",
+        label: t("insertColLeft"),
+        reason: insertReason,
+        action: () => {
+          insertColumn(0, true);
+          focusGrid();
+        },
+      },
+      {
+        kind: "item",
+        id: "column-right",
+        label: t("insertColRight"),
+        reason: insertReason,
+        action: () => {
+          insertColumn(1, true);
+          focusGrid();
+        },
+      },
+      { kind: "separator" },
+      {
+        kind: "item",
+        id: "column-fit",
+        label: t("autoFit"),
+        action: () => {
+          resizeColumns(
+            selectedColumns.length
+              ? boundedIndexes(selectedColumns, sheet.columnCount)
+              : columnSourceIndexes,
+          );
+          showToast(t("toastAutoFit"));
+          focusGrid();
+        },
+      },
+      { kind: "separator" },
+      {
+        kind: "item",
+        id: "column-delete",
+        label: t("deleteSelectedColumns", { count: indexes.length }),
+        danger: true,
+        reason: deleteReason("column", target),
+        action: deleteColumnWithConfirm,
+      },
+    ];
+  };
+  const sortMenu = (): readonly MenuEntry[] => [
+    { kind: "note", text: t("columnLabel", { column: columnName(currentColumn) }) },
+    {
+      kind: "item",
+      id: "sort-asc",
+      label: t("sortAsc"),
+      reason: columnReason,
+      action: () => {
+        applySort(currentColumn, "asc");
+        focusGrid();
+      },
+    },
+    {
+      kind: "item",
+      id: "sort-desc",
+      label: t("sortDesc"),
+      reason: columnReason,
+      action: () => {
+        applySort(currentColumn, "desc");
+        focusGrid();
+      },
+    },
+  ];
+  const freezeTitle =
+    view.freezeColumns > 0
+      ? t("unfreeze")
+      : t("freezeUpTo", { column: columnName(freezeUpTo) });
   const applySort = (col: number, direction: SortDirection) => {
     if (!guardMenu()) return;
     const sorted = sortRows(sheet.rows, col, direction, { headerRow });
@@ -1816,22 +1999,12 @@ export default function App() {
       menuItems.push(
         {
           label: t("freezeToHere"),
-          action: () => {
-            if (guardMenu() && view.freezeColumns !== col + 1) {
-              recordBeforeChange();
-              setView({ ...currentView, freezeColumns: col + 1 });
-            }
-          },
+          action: () => freezeColumnsTo(col + 1),
           reason: !indexes.length ? t("virtualTarget") : undefined,
         },
         {
           label: t("unfreeze"),
-          action: () => {
-            if (guardMenu() && view.freezeColumns !== 0) {
-              recordBeforeChange();
-              setView({ ...currentView, freezeColumns: 0 });
-            }
-          },
+          action: () => freezeColumnsTo(0),
         },
       );
     }
@@ -1872,41 +2045,57 @@ export default function App() {
 
   return (
     <div className="appShell" onKeyDown={(event) => handleKeyDown(event.nativeEvent)}>
-      <TitleBar meta={sheet.meta} />
-      <TabBar
-        documents={tabDocuments}
-        activeId={workspace.activeId}
-        onSelect={switchTab}
-        onClose={closeTab}
-        onNew={newFile}
-      />
+      <TitleBar>
+        <TabBar
+          documents={tabDocuments}
+          activeId={workspace.activeId}
+          onSelect={switchTab}
+          onClose={closeTab}
+          onNew={newFile}
+        />
+      </TitleBar>
       <Toolbar
         canUndo={history.canUndo}
         canRedo={history.canRedo}
-        canDeleteRow={axisIndexes("row", liveTarget()).length > 0}
-        canDeleteColumn={axisIndexes("column", liveTarget()).length > 0}
-        onNew={newFile}
+        unsaved={sheet.meta.dirty}
         onOpen={() => void file.openFile()}
         onSave={() => void file.saveFile()}
-        onSaveAs={() => void file.saveAs()}
         onSearch={() => setSearchOpen(true)}
-        onUndo={runUndo}
-        onRedo={runRedo}
-        onInsertRow={() => insertRow(1)}
-        onInsertColumn={() => insertColumn(1)}
-        onDeleteRow={deleteRowWithConfirm}
-        onDeleteColumn={deleteColumnWithConfirm}
-        onAutoFit={() => {
-          resizeColumns(
-            selectedColumns.length
-              ? boundedIndexes(selectedColumns, sheet.columnCount)
-              : columnSourceIndexes,
-          );
-          showToast(t("toastAutoFit"));
+        onUndo={() => {
+          runUndo();
+          focusGrid();
         }}
-        onAiCopy={() => void copySelection()}
+        onRedo={() => {
+          runRedo();
+          focusGrid();
+        }}
+        onInsertRow={() => {
+          insertRow(1, true);
+          focusGrid();
+        }}
+        onInsertColumn={() => {
+          insertColumn(1, true);
+          focusGrid();
+        }}
+        onFilter={openColumnFilter}
+        filterOpen={filterPopover !== null}
+        filtered={filter.hasFilters}
+        onFreeze={() => {
+          toggleFreeze();
+          focusGrid();
+        }}
+        frozen={view.freezeColumns > 0}
+        freezeTitle={freezeTitle}
+        onAiCopy={() => {
+          void copySelection();
+          focusGrid();
+        }}
         onSettings={() => setSettingsOpen(true)}
         onHelp={() => setHelpOpen(true)}
+        saveMenu={saveMenu}
+        rowMenu={rowMenu}
+        columnMenu={columnMenu}
+        sortMenu={sortMenu}
       />
       <SearchPanel
         open={searchOpen}
@@ -2125,7 +2314,10 @@ export default function App() {
         rows={sheet.rows}
         selected={columnFilterSelected}
         headerRow={headerRow}
-        onApply={(col, allowed) => changeFilter(() => filter.setColumnFilter(col, allowed))}
+        onApply={(col, allowed) => {
+          changeFilter(() => filter.setColumnFilter(col, allowed));
+          focusGrid();
+        }}
         onClose={() => setFilterPopover(null)}
       />
       <ConfirmDialog

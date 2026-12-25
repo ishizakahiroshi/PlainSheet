@@ -89,7 +89,7 @@ export function FilterPopover({
     }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".filterPopover")) {
+      if (target instanceof Element && target.closest(".filterPopover, [data-filter-trigger]")) {
         return;
       }
       onClose();

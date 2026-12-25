@@ -1,343 +1,279 @@
 import {
-  Bot,
+  ArrowUpDown,
+  BetweenHorizontalStart,
+  BetweenVerticalStart,
   CircleHelp,
-  Columns3,
-  FilePlus2,
+  ClipboardCopy,
   FolderOpen,
+  Funnel,
   MoreHorizontal,
-  Rows3,
+  Pin,
   Redo2,
   Save,
-  SaveAll,
   Search,
   Settings,
-  Trash2,
   Undo2,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { t } from "../lib/i18n";
+import type { MenuAnchor, MenuEntry } from "../lib/menu";
+import { MenuButton } from "./MenuButton";
 
-const COMPACT_TOOLBAR_QUERY = "(max-width: 1150px)";
+export type ToolbarTier = "wide" | "medium" | "compact" | "narrow";
 
-function getCompactMediaQuery(): MediaQueryList | null {
+export const TOOLBAR_QUERIES: readonly (readonly [ToolbarTier, string])[] = [
+  ["narrow", "(max-width: 679px)"],
+  ["compact", "(max-width: 1019px)"],
+  ["medium", "(max-width: 1179px)"],
+];
+
+function getToolbarTier(): ToolbarTier {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return null;
+    return "wide";
   }
-  return window.matchMedia(COMPACT_TOOLBAR_QUERY);
+  for (const [tier, query] of TOOLBAR_QUERIES) {
+    if (window.matchMedia(query)?.matches) {
+      return tier;
+    }
+  }
+  return "wide";
 }
 
-function subscribeToCompactToolbar(notify: () => void) {
-  const media = getCompactMediaQuery();
-  if (!media || typeof media.addEventListener !== "function") {
+function subscribeToolbarTier(notify: () => void) {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return () => undefined;
   }
-  media.addEventListener("change", notify);
-  return () => media.removeEventListener("change", notify);
+  const cleanups: (() => void)[] = [];
+  for (const [, query] of TOOLBAR_QUERIES) {
+    const media = window.matchMedia(query);
+    if (media && typeof media.addEventListener === "function") {
+      media.addEventListener("change", notify);
+      cleanups.push(() => media.removeEventListener("change", notify));
+    }
+  }
+  return () => {
+    for (const cleanup of cleanups) {
+      cleanup();
+    }
+  };
 }
-
-function isCompactToolbar(): boolean {
-  return Boolean(getCompactMediaQuery()?.matches);
-}
-
-type ToolbarAction = {
-  label: string;
-  title: string;
-  icon: typeof FilePlus2;
-  action: () => void;
-  disabled?: boolean;
-  danger?: boolean;
-};
 
 type ToolbarProps = {
   canUndo: boolean;
   canRedo: boolean;
-  // Whether the selection holds data rows / columns to delete. When it does
-  // not, the buttons are disabled instead of answering a click with an error.
-  canDeleteRow?: boolean;
-  canDeleteColumn?: boolean;
-  onNew: () => void;
+  unsaved: boolean;
   onOpen: () => void;
   onSave: () => void;
-  onSaveAs: () => void;
   onSearch: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onInsertRow: () => void;
   onInsertColumn: () => void;
-  onDeleteRow: () => void;
-  onDeleteColumn: () => void;
-  onAutoFit: () => void;
+  onFilter: (anchor: MenuAnchor) => void;
+  filterOpen: boolean;
+  filtered: boolean;
+  onFreeze: () => void;
+  frozen: boolean;
+  freezeTitle: string;
   onAiCopy: () => void;
   onSettings: () => void;
   onHelp: () => void;
+  saveMenu: () => readonly MenuEntry[];
+  rowMenu: () => readonly MenuEntry[];
+  columnMenu: () => readonly MenuEntry[];
+  sortMenu: () => readonly MenuEntry[];
 };
 
-// The button's name, with its shortcut, as a tooltip.
 const tip = (label: string, keys?: string) => (keys ? `${label} (${keys})` : label);
-
-function OverflowActionButton({
-  item: { label, title, icon: Icon, disabled, danger },
-  onClick,
-}: {
-  item: ToolbarAction;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      className={`toolbar__button${danger ? " toolbar__button--danger" : ""}`}
-      type="button"
-      aria-label={label}
-      title={title}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <Icon size={16} aria-hidden="true" />
-      <span>{label}</span>
-    </button>
-  );
-}
 
 export function Toolbar({
   canUndo,
   canRedo,
-  canDeleteRow = true,
-  canDeleteColumn = true,
-  onNew,
+  unsaved,
   onOpen,
   onSave,
-  onSaveAs,
   onSearch,
   onUndo,
   onRedo,
   onInsertRow,
   onInsertColumn,
-  onDeleteRow,
-  onDeleteColumn,
-  onAutoFit,
+  onFilter,
+  filterOpen,
+  filtered,
+  onFreeze,
+  frozen,
+  freezeTitle,
   onAiCopy,
   onSettings,
   onHelp,
+  saveMenu,
+  rowMenu,
+  columnMenu,
+  sortMenu,
 }: ToolbarProps) {
-  const compact = useSyncExternalStore(subscribeToCompactToolbar, isCompactToolbar, () => false);
-  const [expanded, setExpanded] = useState(false);
-  const overflowRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const overflowMenuId = useId();
+  const tier = useSyncExternalStore(subscribeToolbarTier, getToolbarTier, () => "wide");
+  const isWide = tier === "wide";
+  const showMediumText = tier === "wide" || tier === "medium";
+  const showPrimaryText = tier !== "narrow";
+  const saveVariant = unsaved ? "btn btn--primary" : "btn btn--quiet";
 
-  useEffect(() => {
-    if (!compact) {
-      setExpanded(false);
-      return;
-    }
-    if (!expanded) {
-      return;
-    }
-    const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && !overflowRef.current?.contains(event.target)) {
-        setExpanded(false);
-      }
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [compact, expanded]);
-
-  const dismissAndFocus = () => {
-    setExpanded(false);
-    triggerRef.current?.focus();
-  };
-
-  const overflowActions: ToolbarAction[] = [
-    {
-      label: t("saveAs"),
-      title: tip(t("saveAs"), "Ctrl+Shift+S"),
-      icon: SaveAll,
-      action: onSaveAs,
-    },
-    {
-      label: t("undo"),
-      title: tip(t("undo"), "Ctrl+Z"),
-      icon: Undo2,
-      action: onUndo,
-      disabled: !canUndo,
-    },
-    {
-      label: t("redo"),
-      title: tip(t("redo"), "Ctrl+Y"),
-      icon: Redo2,
-      action: onRedo,
-      disabled: !canRedo,
-    },
-    { label: t("insertRow"), title: t("insertRow"), icon: Rows3, action: onInsertRow },
-    { label: t("insertColumn"), title: t("insertColumn"), icon: Columns3, action: onInsertColumn },
-    {
-      label: t("deleteRow"),
-      title: t("deleteRow"),
-      icon: Trash2,
-      action: onDeleteRow,
-      disabled: !canDeleteRow,
-      danger: true,
-    },
-    {
-      label: t("deleteCol"),
-      title: t("deleteCol"),
-      icon: Trash2,
-      action: onDeleteColumn,
-      disabled: !canDeleteColumn,
-      danger: true,
-    },
-    { label: t("autoFit"), title: t("autoFit"), icon: Columns3, action: onAutoFit },
-    { label: t("aiCopy"), title: t("aiCopy"), icon: Bot, action: onAiCopy },
-    { label: t("help"), title: t("help"), icon: CircleHelp, action: onHelp },
+  const overflowMenu = (): readonly MenuEntry[] => [
+    { kind: "submenu", id: "more-row", label: t("rowMenu"), items: [...rowMenu()] },
+    { kind: "submenu", id: "more-column", label: t("columnMenu"), items: [...columnMenu()] },
+    { kind: "submenu", id: "more-sort", label: t("toolbarSort"), items: [...sortMenu()] },
+    { kind: "item", id: "more-freeze", label: freezeTitle, action: onFreeze },
+    { kind: "separator" },
+    { kind: "item", id: "more-ai-copy", label: t("aiCopy"), action: onAiCopy },
+    { kind: "item", id: "more-help", label: t("help"), action: onHelp },
   ];
 
   return (
     <nav className="toolbar" aria-label={t("toolbarLabel")}>
       <button
-        className="toolbar__button"
-        type="button"
-        aria-label={t("newSheet")}
-        title={t("newSheet")}
-        onClick={onNew}
-      >
-        <FilePlus2 size={16} aria-hidden="true" />
-        <span>{t("newFile")}</span>
-      </button>
-      <button
-        className="toolbar__button"
+        className={showPrimaryText ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
         type="button"
         aria-label={t("open")}
         title={tip(t("open"), "Ctrl+O")}
         onClick={onOpen}
       >
         <FolderOpen size={16} aria-hidden="true" />
-        <span>{t("open")}</span>
+        {showPrimaryText ? <span>{t("open")}</span> : null}
+      </button>
+      <div className="btnGroup">
+        <button
+          className={showPrimaryText ? saveVariant : `${saveVariant} btn--icon`}
+          type="button"
+          aria-label={t("save")}
+          title={tip(t("save"), "Ctrl+S")}
+          onClick={onSave}
+        >
+          <Save size={16} aria-hidden="true" />
+          {showPrimaryText ? <span>{t("save")}</span> : null}
+        </button>
+        <MenuButton
+          label={t("saveMenu")}
+          entries={saveMenu}
+          chevron
+          className={saveVariant}
+        />
+      </div>
+      <div className="toolbar__separator" />
+      <button
+        className="btn btn--quiet btn--icon"
+        type="button"
+        aria-label={t("undo")}
+        title={tip(t("undo"), "Ctrl+Z")}
+        disabled={!canUndo}
+        onClick={onUndo}
+      >
+        <Undo2 size={16} aria-hidden="true" />
       </button>
       <button
-        className="toolbar__button"
+        className="btn btn--quiet btn--icon"
         type="button"
-        aria-label={t("save")}
-        title={tip(t("save"), "Ctrl+S")}
-        onClick={onSave}
+        aria-label={t("redo")}
+        title={tip(t("redo"), "Ctrl+Y")}
+        disabled={!canRedo}
+        onClick={onRedo}
       >
-        <Save size={16} aria-hidden="true" />
-        <span>{t("save")}</span>
+        <Redo2 size={16} aria-hidden="true" />
       </button>
-      {!compact ? (
+      <div className="toolbar__separator" />
+      {tier !== "narrow" ? (
+        <>
+          <div className="btnGroup">
+            <button
+              className={showMediumText ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
+              type="button"
+              aria-label={t("insertRow")}
+              title={t("insertRowBelow")}
+              onClick={onInsertRow}
+            >
+              <BetweenHorizontalStart size={16} aria-hidden="true" />
+              {showMediumText ? <span>{t("insertRow")}</span> : null}
+            </button>
+            <MenuButton label={t("rowMenu")} entries={rowMenu} chevron />
+          </div>
+          <div className="btnGroup">
+            <button
+              className={showMediumText ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
+              type="button"
+              aria-label={t("insertColumn")}
+              title={t("insertColRight")}
+              onClick={onInsertColumn}
+            >
+              <BetweenVerticalStart size={16} aria-hidden="true" />
+              {showMediumText ? <span>{t("insertColumn")}</span> : null}
+            </button>
+            <MenuButton label={t("columnMenu")} entries={columnMenu} chevron />
+          </div>
+          <div className="toolbar__separator" />
+          <MenuButton
+            label={t("toolbarSort")}
+            icon={ArrowUpDown}
+            text={showMediumText ? t("toolbarSort") : undefined}
+            entries={sortMenu}
+            className={showMediumText ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
+          />
+        </>
+      ) : null}
+      <button
+        className={`btn btn--quiet${showMediumText ? "" : " btn--icon"}${filtered ? " btn--active" : ""}`}
+        type="button"
+        aria-label={t("toolbarFilter")}
+        title={t("toolbarFilter")}
+        aria-haspopup="dialog"
+        aria-expanded={filterOpen}
+        data-filter-trigger="true"
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          onFilter({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+        }}
+      >
+        <Funnel size={16} aria-hidden="true" />
+        {showMediumText ? <span>{t("toolbarFilter")}</span> : null}
+      </button>
+      {tier !== "narrow" ? (
         <>
           <button
-            className="toolbar__button"
+            className={isWide ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
             type="button"
-            aria-label={t("saveAs")}
-            title={tip(t("saveAs"), "Ctrl+Shift+S")}
-            onClick={onSaveAs}
+            aria-label={t("toolbarFreeze")}
+            title={freezeTitle}
+            aria-pressed={frozen}
+            onClick={onFreeze}
           >
-            <SaveAll size={16} aria-hidden="true" />
-            <span>{t("saveAs")}</span>
+            <Pin size={16} aria-hidden="true" />
+            {isWide ? <span>{t("toolbarFreeze")}</span> : null}
           </button>
           <div className="toolbar__separator" />
         </>
       ) : null}
       <button
-        className="toolbar__button"
+        className={showMediumText ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
         type="button"
         aria-label={t("search")}
         title={tip(t("search"), "Ctrl+F")}
         onClick={onSearch}
       >
         <Search size={16} aria-hidden="true" />
-        <span>{t("search")}</span>
+        {showMediumText ? <span>{t("search")}</span> : null}
       </button>
-      {!compact ? (
-        <>
-          <button
-            className="toolbar__iconButton"
-            type="button"
-            aria-label={t("undo")}
-            title={tip(t("undo"), "Ctrl+Z")}
-            disabled={!canUndo}
-            onClick={onUndo}
-          >
-            <Undo2 size={16} aria-hidden="true" />
-          </button>
-          <button
-            className="toolbar__iconButton"
-            type="button"
-            aria-label={t("redo")}
-            title={tip(t("redo"), "Ctrl+Y")}
-            disabled={!canRedo}
-            onClick={onRedo}
-          >
-            <Redo2 size={16} aria-hidden="true" />
-          </button>
-          <div className="toolbar__separator" />
-          <button
-            className="toolbar__button"
-            type="button"
-            aria-label={t("insertRow")}
-            title={t("insertRow")}
-            onClick={onInsertRow}
-          >
-            <Rows3 size={16} aria-hidden="true" />
-            <span>{t("insertRow")}</span>
-          </button>
-          <button
-            className="toolbar__button"
-            type="button"
-            aria-label={t("insertColumn")}
-            title={t("insertColumn")}
-            onClick={onInsertColumn}
-          >
-            <Columns3 size={16} aria-hidden="true" />
-            <span>{t("insertColumn")}</span>
-          </button>
-          <button
-            className="toolbar__button toolbar__button--danger"
-            type="button"
-            aria-label={t("deleteRow")}
-            title={t("deleteRow")}
-            disabled={!canDeleteRow}
-            onClick={onDeleteRow}
-          >
-            <Trash2 size={16} aria-hidden="true" />
-            <span>{t("deleteRow")}</span>
-          </button>
-          <button
-            className="toolbar__button toolbar__button--danger"
-            type="button"
-            aria-label={t("deleteCol")}
-            title={t("deleteCol")}
-            disabled={!canDeleteColumn}
-            onClick={onDeleteColumn}
-          >
-            <Trash2 size={16} aria-hidden="true" />
-            <span>{t("deleteCol")}</span>
-          </button>
-          <div className="toolbar__separator" />
-          <button
-            className="toolbar__button"
-            type="button"
-            aria-label={t("autoFit")}
-            title={t("autoFit")}
-            onClick={onAutoFit}
-          >
-            <Columns3 size={16} aria-hidden="true" />
-            <span>{t("autoFit")}</span>
-          </button>
-          <button
-            className="toolbar__button"
-            type="button"
-            aria-label={t("aiCopy")}
-            title={t("aiCopy")}
-            onClick={onAiCopy}
-          >
-            <Bot size={16} aria-hidden="true" />
-            <span>{t("aiCopy")}</span>
-          </button>
-        </>
-      ) : null}
       <div className="toolbar__spacer" />
+      {tier !== "narrow" ? (
+        <button
+          className={isWide ? "btn btn--quiet" : "btn btn--quiet btn--icon"}
+          type="button"
+          aria-label={t("aiCopy")}
+          title={t("aiCopy")}
+          onClick={onAiCopy}
+        >
+          <ClipboardCopy size={16} aria-hidden="true" />
+          {isWide ? <span>{t("aiCopy")}</span> : null}
+        </button>
+      ) : null}
       <button
-        className="toolbar__iconButton"
+        className="btn btn--quiet btn--icon"
         type="button"
         aria-label={t("settings")}
         title={t("settings")}
@@ -345,9 +281,9 @@ export function Toolbar({
       >
         <Settings size={16} aria-hidden="true" />
       </button>
-      {!compact ? (
+      {tier !== "narrow" ? (
         <button
-          className="toolbar__iconButton"
+          className="btn btn--quiet btn--icon"
           type="button"
           aria-label={t("help")}
           title={t("help")}
@@ -356,46 +292,12 @@ export function Toolbar({
           <CircleHelp size={16} aria-hidden="true" />
         </button>
       ) : (
-        <div
-          className="toolbar__overflow"
-          ref={overflowRef}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) {
-              setExpanded(false);
-            }
-          }}
-          onKeyDown={(event) => {
-            if (expanded && event.key === "Escape") {
-              event.stopPropagation();
-              dismissAndFocus();
-            }
-          }}
-        >
-          <button
-            className="toolbar__iconButton"
-            type="button"
-            ref={triggerRef}
-            aria-label={t("moreActions")}
-            title={t("moreActions")}
-            aria-expanded={expanded}
-            aria-controls={overflowMenuId}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            <MoreHorizontal size={16} aria-hidden="true" />
-          </button>
-          <div className="toolbar__overflowActions" id={overflowMenuId} hidden={!expanded}>
-            {overflowActions.map((item) => (
-              <OverflowActionButton
-                key={item.label}
-                item={item}
-                onClick={() => {
-                  dismissAndFocus();
-                  item.action();
-                }}
-              />
-            ))}
-          </div>
-        </div>
+        <MenuButton
+          label={t("moreActions")}
+          icon={MoreHorizontal}
+          entries={overflowMenu}
+          className="btn btn--quiet btn--icon"
+        />
       )}
     </nav>
   );

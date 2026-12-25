@@ -1,35 +1,30 @@
 import { Minus, Square, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import appIcon from "../../assets/icon.svg";
 import { isTauriRuntime } from "../hooks/useFile";
 import { t } from "../lib/i18n";
-import type { SheetMeta } from "../types/sheet";
 
 type TitleBarProps = {
-  meta: SheetMeta;
+  children: ReactNode;
 };
 
-export function TitleBar({ meta }: TitleBarProps) {
-  const title = `${meta.dirty ? "● " : ""}${meta.fileName ?? t("appName")}`;
+export function TitleBar({ children }: TitleBarProps) {
   const showWindowControls = isTauriRuntime();
 
   return (
     <header className="titleBar" data-tauri-drag-region>
-      <div className="titleBar__brand" data-tauri-drag-region>
-        <img
-          className="titleBar__icon"
-          src={appIcon}
-          alt=""
-          width={20}
-          height={20}
-          draggable={false}
-          data-tauri-drag-region
-        />
-        {t("appName")}
-      </div>
-      <div className="titleBar__file" data-tauri-drag-region>
-        {title}
-      </div>
+      <img
+        className="titleBar__icon"
+        src={appIcon}
+        alt={t("appName")}
+        width={20}
+        height={20}
+        draggable={false}
+        data-tauri-drag-region
+      />
+      {children}
+      <div className="titleBar__drag" data-tauri-drag-region />
       {showWindowControls && (
         <div className="titleBar__controls">
           <button
