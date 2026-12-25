@@ -212,9 +212,11 @@ describe("a save setting changed while the file is being written (#14)", () => {
     await startHeldSave();
     await openSettings();
     await choose("Encoding", "cp932");
+    await clickButton("Save as Shift_JIS from now on");
     await finishWrites();
 
     expect(harness.writes.map((write) => write.encoding)).toEqual(["utf-8"]);
+    await openSettings();
     expect(select("Encoding").value).toBe("cp932");
     expect(tabNames()).toEqual(["● a.csv"]);
 

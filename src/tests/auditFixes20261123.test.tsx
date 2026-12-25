@@ -380,6 +380,7 @@ describe("browser build reading non-UTF-8 files (F-05)", () => {
       .mockResolvedValue([handle]);
     const loadData = vi.fn();
     const onToast = vi.fn();
+    const onLoadResults = vi.fn();
     const { result } = renderHook(() =>
       useFile({
         loadData,
@@ -387,18 +388,21 @@ describe("browser build reading non-UTF-8 files (F-05)", () => {
         getRows: () => [],
         getMeta: () => ({ dirty: false }) as SheetMeta,
         onToast,
+        onLoadResults,
         confirmDiscard: () => true,
       }),
     );
     await act(async () => result.current.openFile());
     delete (window as unknown as Record<string, unknown>).showOpenFilePicker;
-    return { loadData, onToast };
+    return { loadData, onToast, onLoadResults };
   };
 
   it("refuses a Shift_JIS file instead of loading replacement characters", async () => {
-    const { loadData, onToast } = await openInBrowser(fileOf(sjis, "tokyo.csv"));
+    const { loadData, onLoadResults } = await openInBrowser(fileOf(sjis, "tokyo.csv"));
     expect(loadData).not.toHaveBeenCalled();
-    expect(onToast).toHaveBeenCalledWith(t("toastLoadNotUtf8"));
+    expect(onLoadResults).toHaveBeenCalledWith([
+      { name: "tokyo.csv", status: "failed", message: t("toastLoadNotUtf8") },
+    ]);
   });
 
   it("still opens UTF-8 files", async () => {

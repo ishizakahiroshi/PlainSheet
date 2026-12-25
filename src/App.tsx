@@ -8,9 +8,11 @@ import {
   type ContextAction,
 } from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
+import { EncodingChoiceDialog } from "./components/EncodingChoiceDialog";
 import { FilterPopover, type FilterPopoverState } from "./components/FilterPopover";
 import { FormulaBar } from "./components/FormulaBar";
 import { HelpModal } from "./components/HelpModal";
+import { NoticeBar } from "./components/NoticeBar";
 import { SearchPanel, type SearchOptions } from "./components/SearchPanel";
 import { SEARCH_TIMEOUT_MS, useSearchHits } from "./hooks/useSearchHits";
 import { replaceOffThread, type ReplaceOutcome } from "./lib/replaceOffThread";
@@ -25,16 +27,28 @@ import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
 import { Toolbar } from "./components/Toolbar";
 import { parseClipboardText, clipboardTsv, normalizeRange } from "./lib/clipboard";
+import { isBlankRows } from "./lib/blankSheet";
 import { confirmDiscard } from "./lib/confirm";
 import { setLocale, t } from "./lib/i18n";
 import { nearestVisibleRow, updateKeptRows } from "./lib/keptRows";
+import {
+  dropDocumentNotices,
+  loadToast,
+  noticesAfterLoad,
+  putNotice,
+  removeNotice,
+  toastDurationMs,
+  visibleNotices,
+  type Notice,
+  type NoticeAction,
+} from "./lib/notices";
 import { commitOpenEditor } from "./lib/openEditor";
 import { parseCellRef } from "./lib/cellref";
 import { sortRows, type SortDirection } from "./lib/sort";
 import { MAX_ZOOM, MIN_ZOOM, pushRecentFile, ZOOM_STEP } from "./lib/settings";
 import { settingsChangedSince } from "./lib/saveSettings";
 import { useDocuments, type ActiveDocumentLive, type DocumentSnapshot } from "./hooks/useDocuments";
-import { isTauriRuntime, useFile, type SaveOutcome } from "./hooks/useFile";
+import { isTauriRuntime, useFile, type LoadResult, type SaveOutcome } from "./hooks/useFile";
 import { useFilter } from "./hooks/useFilter";
 import { useHistory } from "./hooks/useHistory";
 import { useSelection } from "./hooks/useSelection";
@@ -60,7 +74,7 @@ import {
   targetRanges,
   type SelectionTarget,
 } from "./lib/selectionTarget";
-import type { CellValue, Range, Selection, SheetMeta } from "./types/sheet";
+import type { CellValue, Encoding, Range, Selection, SheetMeta } from "./types/sheet";
 
 type ReplaceAllRequest = Omit<ReplaceRequest, "type">;
 
@@ -73,11 +87,6 @@ type PendingConfirm = {
 // How far past the data a typed value may land (rows / columns of gap).
 const TYPE_GAP_ROWS = 10_000;
 const TYPE_GAP_COLS = 1_000;
-
-// How long a message stays. Two seconds is enough for "Saved", not for a
-// sentence that says what to do about the file's encoding.
-const messageDurationMs = (message: string) =>
-  Math.min(10_000, Math.max(2_000, message.length * 100));
 
 export default function App() {
   const sheet = useSheet();
@@ -92,10 +101,11 @@ export default function App() {
   const [filterPopover, setFilterPopover] = useState<FilterPopoverState>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
   const contextOriginRef = useRef<HTMLElement | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; action?: NoticeAction } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [encodingChoice, setEncodingChoice] = useState<Encoding | null>(null);
   const [query, setQuery] = useState("");
   const [replacement, setReplacement] = useState("");
   const [searchOptions, setSearchOptions] = useState<SearchOptions>({
@@ -186,6 +196,7 @@ export default function App() {
     setContextMenu(null);
     setPendingConfirm(null);
     setFilterPopover(null);
+    setEncodingChoice(null);
   }, [revisionNumber]);
 
   const rowsRef = useRef(sheet.rows);
@@ -290,16 +301,41 @@ export default function App() {
   }, []);
 
   const toastTimerRef = useRef<number | null>(null);
-  const showToast = useCallback((message: string) => {
-    setToast(message);
+  const hideToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+  const showToast = useCallback((message: string, action?: NoticeAction) => {
+    setToast({ message, action });
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, messageDurationMs(message));
+    }, toastDurationMs(message, action !== undefined));
   }, []);
+
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const pushNotice = useCallback((notice: Notice) => {
+    setNotices((list) => putNotice(list, notice));
+  }, []);
+  const dismissNotice = useCallback((id: string) => {
+    setNotices((list) => removeNotice(list, id));
+  }, []);
+  const handleLoadResults = useCallback(
+    (results: LoadResult[]) => {
+      setNotices((list) => noticesAfterLoad(list, results));
+      const message = loadToast(results);
+      if (message !== null) {
+        showToast(message);
+      }
+    },
+    [showToast],
+  );
 
   const getLive = useCallback((): ActiveDocumentLive => {
     const snap = history.snapshot();
@@ -337,11 +373,6 @@ export default function App() {
   );
 
   const isBlankStarter = useCallback(() => {
-    const emptyRows =
-      sheet.rows.length === 0 ||
-      (sheet.rows.length === 1 &&
-        (sheet.rows[0]?.length ?? 0) <= 1 &&
-        (sheet.rows[0]?.[0] ?? "") === "");
     // The rendered sheet can lag behind when several files load in a row:
     // the first file already replaced the blank tab in the documents list.
     const documents = workspace.getDocuments();
@@ -353,7 +384,7 @@ export default function App() {
       !sheet.meta.dirty &&
       !sheet.meta.filePath &&
       !sheet.meta.fileName &&
-      emptyRows
+      isBlankRows(sheet.rows)
     );
   }, [workspace, sheet.meta, sheet.rows]);
 
@@ -377,7 +408,12 @@ export default function App() {
       if (doc.meta.dirty) {
         // The file is open in another tab with unsaved edits; openDocument
         // showed that tab instead of reloading it from disk.
-        showToast(t("toastAlreadyOpenUnsaved"));
+        pushNotice({
+          id: `already-open:${doc.id}`,
+          tone: "info",
+          documentId: doc.id,
+          message: t("toastAlreadyOpenUnsaved"),
+        });
         return false;
       }
       return true;
@@ -391,7 +427,7 @@ export default function App() {
       workspace,
       getLive,
       applyDocument,
-      showToast,
+      pushNotice,
     ],
   );
 
@@ -437,6 +473,7 @@ export default function App() {
     getMeta: () => metaRef.current,
     getActiveId: workspace.getActiveId,
     onToast: showToast,
+    onLoadResults: handleLoadResults,
     confirmDiscard: () => confirmDiscard(t("confirmUnsaved")),
     confirmOverwrite: () => confirmDiscard(t("confirmOverwriteChanged")),
     onRecentPath: (path) => {
@@ -496,6 +533,7 @@ export default function App() {
       file.resetSaveTarget?.(id);
       const result = workspace.closeDocument(id, getLive());
       if (result.closed && result.next) {
+        setNotices((list) => dropDocumentNotices(list, id));
         applyDocument(result.next);
       }
     },
@@ -1534,7 +1572,7 @@ export default function App() {
   };
 
   const handleKeyDown = (event: KeyboardEvent) => {
-    if (settingsOpen || helpOpen || pendingConfirm) return;
+    if (settingsOpen || helpOpen || pendingConfirm || encodingChoice !== null) return;
     if (event.isComposing || event.keyCode === 229) return;
     const target = event.target;
     const editingText =
@@ -1766,6 +1804,30 @@ export default function App() {
     }
   }
 
+  const setSaveEncoding = (encoding: Encoding) =>
+    sheet.setMeta({ encoding, dirty: true, settingsChanged: true });
+  const requestEncoding = (next: Encoding) => {
+    if (next === sheet.meta.encoding) {
+      return;
+    }
+    const utf8Pair =
+      (sheet.meta.encoding === "utf-8" || sheet.meta.encoding === "utf-8-bom") &&
+      (next === "utf-8" || next === "utf-8-bom");
+    if (!isTauriRuntime() || !sheet.meta.filePath || utf8Pair) {
+      setSaveEncoding(next);
+      return;
+    }
+    setSettingsOpen(false);
+    setEncodingChoice(next);
+  };
+  const encodingHasEdits = sheet.meta.savedRows
+    ? !sameRows(sheet.rows, sheet.meta.savedRows)
+    : sheet.meta.dirty;
+  const encodingSaveBlockedReason =
+    sheet.meta.format === "json" || sheet.meta.format === "yaml"
+      ? t("encodingUtf8Only")
+      : undefined;
+
   const tabDocuments = useMemo(
     () =>
       workspace.documents.map((doc) =>
@@ -1829,6 +1891,13 @@ export default function App() {
         onReplaceAll={replaceAll}
         onClose={() => {
           setSearchOpen(false);
+          focusGrid();
+        }}
+      />
+      <NoticeBar
+        notices={visibleNotices(notices, workspace.activeId)}
+        onDismiss={(id) => {
+          dismissNotice(id);
           focusGrid();
         }}
       />
@@ -2040,9 +2109,7 @@ export default function App() {
         theme={settings.theme}
         locale={settings.locale}
         useHeaderRow={headerRow}
-        onEncodingChange={(encoding) =>
-          sheet.setMeta({ encoding, dirty: true, settingsChanged: true })
-        }
+        onEncodingChange={requestEncoding}
         onNewlineChange={(newline) => sheet.setMeta({ newline, dirty: true, settingsChanged: true })}
         onZebraChange={(zebra) => updateSettings({ zebra })}
         onHeaderHighlightChange={(headerHighlight) => updateSettings({ headerHighlight })}
@@ -2058,17 +2125,28 @@ export default function App() {
           updateSettings({ locale });
         }}
         onUseHeaderRowChange={(useHeaderRow) => updateSettings({ useHeaderRow })}
-        onReopenWithEncoding={
-          isTauriRuntime() && sheet.meta.filePath
-            ? () => {
-                setSettingsOpen(false);
-                void file.reopenWithEncoding(sheet.meta.encoding, history.canUndo);
-              }
-            : undefined
-        }
         onClose={() => setSettingsOpen(false)}
       />
-      <Toast message={toast} />
+      {encodingChoice !== null ? (
+        <EncodingChoiceDialog
+          name={sheet.meta.fileName ?? t("untitled")}
+          current={sheet.meta.encoding}
+          next={encodingChoice}
+          hasEdits={encodingHasEdits}
+          saveBlockedReason={encodingSaveBlockedReason}
+          onReload={() => {
+            const chosen = encodingChoice;
+            setEncodingChoice(null);
+            void file.reopenWithEncoding(chosen, encodingHasEdits);
+          }}
+          onUseForSaving={() => {
+            setSaveEncoding(encodingChoice);
+            setEncodingChoice(null);
+          }}
+          onClose={() => setEncodingChoice(null)}
+        />
+      ) : null}
+      <Toast message={toast?.message ?? null} action={toast?.action} onClose={hideToast} />
     </div>
   );
 }

@@ -1,15 +1,31 @@
+import type { NoticeAction } from "../lib/notices";
+
 type ToastProps = {
   message: string | null;
+  action?: NoticeAction;
+  onClose?: () => void;
 };
 
-export function Toast({ message }: ToastProps) {
+export function Toast({ message, action, onClose }: ToastProps) {
   if (!message) {
     return null;
   }
 
   return (
     <div className="toast" role="status" aria-live="polite">
-      {message}
+      <span>{message}</span>
+      {action ? (
+        <button
+          type="button"
+          className="toast__action"
+          onClick={() => {
+            onClose?.();
+            action.run();
+          }}
+        >
+          {action.label}
+        </button>
+      ) : null}
     </div>
   );
 }

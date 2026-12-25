@@ -48,6 +48,7 @@ type UseFileOptions = {
   getRows: () => CellValue[][];
   getMeta: () => SheetMeta;
   onToast: (message: string) => void;
+  onLoadResults?: (results: LoadResult[]) => void;
   confirmDiscard: () => boolean | Promise<boolean>;
   // Asked when the file changed on disk after it was opened.
   confirmOverwrite?: () => boolean | Promise<boolean>;
@@ -62,6 +63,14 @@ type UseFileOptions = {
 // the rows in the file with the save settings the sheet had when the save
 // started (startedWith).
 export type SaveOutcome = { keepDirty: true } | { startedWith: SaveSettings };
+
+export type LoadResult = {
+  name: string;
+  status: "loaded" | "failed" | "cancelled";
+  message: string | null;
+  warning?: string;
+  documentId?: string;
+};
 
 // Sent by the native side when files arrive for a running app (a second
 // launch, or macOS open-document events).
@@ -94,6 +103,7 @@ export function useFile({
   getRows,
   getMeta,
   onToast,
+  onLoadResults,
   confirmDiscard,
   confirmOverwrite,
   onRecentPath,
@@ -104,27 +114,29 @@ export function useFile({
   const fileHandlesRef = useRef<Map<string, FsFileHandle>>(new Map());
   // Prevents overlapping saves on the same tab while a dialog or write is pending.
   const savingDocsRef = useRef<Set<string>>(new Set());
-  const loadGenerationRef = useRef(0);
-  const loadPathsRef = useRef<(paths: string[]) => Promise<void>>(async () => undefined);
+  const loadPathsRef = useRef<(paths: string[]) => Promise<LoadResult[]>>(async () => []);
   const loadDataRef = useRef(loadData);
   const onToastRef = useRef(onToast);
+  const onLoadResultsRef = useRef(onLoadResults);
   const getActiveIdRef = useRef(getActiveId ?? (() => "default"));
   loadDataRef.current = loadData;
   onToastRef.current = onToast;
+  onLoadResultsRef.current = onLoadResults;
   getActiveIdRef.current = getActiveId ?? (() => "default");
 
   const resetSaveTarget = useCallback((docId?: string) => {
     fileHandlesRef.current.delete(docId ?? getActiveIdRef.current());
   }, []);
 
-  // Loads one file. Returns whether it was loaded, and the message to show.
+  // Loads one file and returns its structured result.
   const readPath = useCallback(
-    async (path: string, options: LoadPathOptions = {}): Promise<string | null> => {
+    async (path: string, options: LoadPathOptions = {}): Promise<LoadResult> => {
       const result = await invoke<ReadResult>(
         "read_file",
         options.encoding ? { path, encoding: options.encoding } : { path },
       );
       const realPath = result.path ?? path;
+      const name = fileNameFromPath(realPath);
       // Opening a different file adds a tab, so nothing is lost. Only reloading
       // the file shown now, over its unsaved edits, needs a yes.
       const current = getMeta();
@@ -135,7 +147,7 @@ export function useFile({
         samePath(current.filePath, realPath) &&
         !(await confirmDiscard())
       ) {
-        return null;
+        return { name, status: "cancelled", message: null };
       }
       const format = formatFromPath(realPath);
       const parsed = readTableText(result.content, format);
@@ -144,43 +156,49 @@ export function useFile({
       const loaded = loadDataRef.current(parsed.rows, {
         ...parsed.meta,
         filePath: realPath,
-        fileName: fileNameFromPath(realPath),
+        fileName: name,
         encoding: normalizeEncoding(result.encoding),
         format,
         fileStamp: result.stamp,
       });
       if (loaded === false) {
-        return null;
+        return { name, status: "cancelled", message: null };
       }
       onRecentPath?.(realPath);
-      return readWarningMessage(result.warning) ?? parsed.notice ?? t("toastLoaded");
+      const warning = readWarningMessage(result.warning) ?? parsed.notice ?? undefined;
+      return {
+        name,
+        status: "loaded",
+        message: null,
+        warning,
+        documentId: getActiveIdRef.current(),
+      };
     },
     [confirmDiscard, getMeta, onRecentPath],
   );
 
   const loadPaths = useCallback(
-    async (paths: string[], options: LoadPathOptions = {}) => {
-      const generation = ++loadGenerationRef.current;
-      let message: string | null = null;
+    async (paths: string[], options: LoadPathOptions = {}): Promise<LoadResult[]> => {
+      const results: LoadResult[] = [];
       // Read every path even when another load starts meanwhile: the list was
       // handed out once (dialog, drop, second launch) and is not sent again.
       for (const path of paths) {
         try {
-          const loaded = await readPath(path, options);
-          message = loaded ?? message;
+          results.push(await readPath(path, options));
         } catch (error) {
-          message = loadErrorMessage(error);
+          results.push({
+            name: fileNameFromPath(path),
+            status: "failed",
+            message: loadErrorMessage(error),
+          });
         }
       }
-      // Only the latest load reports, so an older one does not replace its toast.
-      if (generation !== loadGenerationRef.current) {
-        return;
+      if (results.length > 0) {
+        onLoadResultsRef.current?.(results);
       }
-      if (message) {
-        onToast(message);
-      }
+      return results;
     },
-    [onToast, readPath],
+    [readPath],
   );
   loadPathsRef.current = loadPaths;
 
@@ -190,25 +208,30 @@ export function useFile({
   // says whether reloading would lose cell edits: picking the encoding in
   // Settings alone already marks the sheet unsaved.
   const reopenWithEncoding = useCallback(
-    async (encoding: Encoding, hasEdits = getMeta().dirty) => {
+    async (encoding: Encoding, hasEdits = getMeta().dirty): Promise<LoadResult[]> => {
       const path = getMeta().filePath;
       if (!path || !isTauriRuntime()) {
-        return;
+        return [];
+      }
+      if (savingDocsRef.current.has(getActiveIdRef.current())) {
+        onToast(t("toastSaveInProgress"));
+        return [];
       }
       if (hasEdits && !(await confirmDiscard())) {
-        return;
+        return [];
       }
-      await loadPaths([path], { encoding, confirmed: true });
+      return loadPaths([path], { encoding, confirmed: true });
     },
-    [confirmDiscard, getMeta, loadPaths],
+    [confirmDiscard, getMeta, loadPaths, onToast],
   );
 
-  const openFile = useCallback(async () => {
+  const openFile = useCallback(async (): Promise<LoadResult[]> => {
     try {
       if (!isTauriRuntime()) {
-        await openBrowserFiles(
+        const results = await openBrowserFiles(
           (rows, meta) => loadDataRef.current(rows, meta),
           onToast,
+          () => getActiveIdRef.current(),
           (handle) => {
             const activeId = getActiveIdRef.current();
             if (handle) {
@@ -218,15 +241,20 @@ export function useFile({
             }
           },
         );
-        return;
+        if (results.length > 0) {
+          onLoadResultsRef.current?.(results);
+        }
+        return results;
       }
       const paths = await invoke<string[] | string | null>("open_file_dialog");
       const list = Array.isArray(paths) ? paths : paths ? [paths] : [];
       if (list.length > 0) {
-        await loadPaths(list);
+        return await loadPaths(list);
       }
+      return [];
     } catch (error) {
       onToast(loadErrorMessage(error));
+      return [];
     }
   }, [loadPaths, onToast]);
 
@@ -493,7 +521,7 @@ export function useFile({
     }
   }, [getMeta, getRows, completeSave, onToast, performSaveAs, onRecentPath, writeToDisk]);
 
-  const loadSample = useCallback(async () => {
+  const loadSample = useCallback(async (): Promise<LoadResult[]> => {
     try {
       const response = await fetch(`${import.meta.env.BASE_URL}sample.csv`);
       if (!response.ok) {
@@ -501,21 +529,37 @@ export function useFile({
       }
       const content = await response.text();
       const parsed = readTableText(content, "csv");
-      const loaded = loadData(parsed.rows, {
+      const loaded = loadDataRef.current(parsed.rows, {
         ...parsed.meta,
         fileName: "sample.csv",
         encoding: "utf-8",
         format: "csv",
       });
-      if (loaded === false) {
-        return;
+      const results: LoadResult[] =
+        loaded === false
+          ? [{ name: "sample.csv", status: "cancelled", message: null }]
+          : [
+              {
+                name: "sample.csv",
+                status: "loaded",
+                message: null,
+                warning: parsed.notice ?? undefined,
+                documentId: getActiveIdRef.current(),
+              },
+            ];
+      if (loaded !== false) {
+        resetSaveTarget();
       }
-      resetSaveTarget();
-      onToast(t("toastLoaded"));
+      onLoadResultsRef.current?.(results);
+      return results;
     } catch {
-      onToast(t("toastLoadFailed"));
+      const results: LoadResult[] = [
+        { name: "sample.csv", status: "failed", message: t("toastLoadFailed") },
+      ];
+      onLoadResultsRef.current?.(results);
+      return results;
     }
-  }, [loadData, onToast, resetSaveTarget]);
+  }, [resetSaveTarget]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -528,12 +572,24 @@ export function useFile({
         // drop event handler returns.
         const files = Array.from(event.dataTransfer?.files ?? []);
         void (async () => {
+          const results: LoadResult[] = [];
           for (const file of files) {
             // Each file opens in its own tab. D&D has no writable handle, so
             // the next Save picks a location.
-            await loadBrowserFile(file, loadDataRef.current, onToastRef.current, () => {
-              fileHandlesRef.current.delete(getActiveIdRef.current());
-            });
+            results.push(
+              await loadBrowserFile(
+                file,
+                loadDataRef.current,
+                onToastRef.current,
+                () => getActiveIdRef.current(),
+                () => {
+                  fileHandlesRef.current.delete(getActiveIdRef.current());
+                },
+              ),
+            );
+          }
+          if (results.length > 0) {
+            onLoadResultsRef.current?.(results);
           }
         })();
       };
@@ -627,10 +683,20 @@ type ReadTable = {
 export function readTableText(content: string, format: FileFormat): ReadTable {
   const delimiter = format === "tsv" ? "\t" : detectDelimiter(content);
   const parsed = parseTableDocument(content, format, delimiter);
+  const blank = parsed.rows.length === 0;
+  const notice = parsed.unterminatedQuote
+    ? t("toastLoadedUnterminatedQuote")
+    : blank && format === "markdown" && content.trim() !== ""
+      ? t("toastLoadedNoTable")
+      : null;
   return {
-    rows: parsed.rows,
-    meta: { ...parsed.meta, delimiter },
-    notice: parsed.unterminatedQuote ? t("toastLoadedUnterminatedQuote") : null,
+    rows: blank ? [[""]] : parsed.rows,
+    meta: {
+      ...parsed.meta,
+      delimiter,
+      ...(blank ? { blankSource: content } : {}),
+    },
+    notice,
   };
 }
 
@@ -753,30 +819,47 @@ function extractDropPaths(payload: FileDropPayload): string[] {
 async function openBrowserFiles(
   loadData: UseFileOptions["loadData"],
   onToast: UseFileOptions["onToast"],
+  getDocumentId: () => string,
   onHandle: (handle: FsFileHandle | null) => void,
-): Promise<void> {
+): Promise<LoadResult[]> {
   const fsWindow = fsAccessWindow();
   if (fsWindow?.showOpenFilePicker) {
+    let handles: FsFileHandle[] | null = null;
     try {
-      const handles = await fsWindow.showOpenFilePicker({
+      handles = await fsWindow.showOpenFilePicker({
         multiple: true,
         types: openFilePickerTypes(),
       });
+    } catch (error) {
+      // User cancel → AbortError; fall through only for unexpected errors.
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return [];
+      }
+      // Fall back to <input type=file>.
+    }
+    if (handles) {
+      const results: LoadResult[] = [];
       // Each file opens in its own tab and keeps its handle for Save.
       for (const handle of handles) {
         if (!handle?.getFile) {
           continue;
         }
-        const file = await handle.getFile();
-        await loadBrowserFile(file, loadData, onToast, () => onHandle(handle));
+        let file: File;
+        try {
+          file = await handle.getFile();
+        } catch (error) {
+          results.push({
+            name: handle.name,
+            status: "failed",
+            message: loadErrorMessage(error),
+          });
+          continue;
+        }
+        results.push(
+          await loadBrowserFile(file, loadData, onToast, getDocumentId, () => onHandle(handle)),
+        );
       }
-      return;
-    } catch (error) {
-      // User cancel → AbortError; fall through only for unexpected errors.
-      if (error instanceof DOMException && error.name === "AbortError") {
-        return;
-      }
-      // Fall back to <input type=file>.
+      return results;
     }
   }
 
@@ -789,9 +872,13 @@ async function openBrowserFiles(
     input.oncancel = () => resolve([]);
     input.click();
   });
+  const results: LoadResult[] = [];
   for (const file of files) {
-    await loadBrowserFile(file, loadData, onToast, () => onHandle(null));
+    results.push(
+      await loadBrowserFile(file, loadData, onToast, getDocumentId, () => onHandle(null)),
+    );
   }
+  return results;
 }
 
 async function assertBrowserFileNotBinary(file: File): Promise<void> {
@@ -826,8 +913,9 @@ async function loadBrowserFile(
   file: File,
   loadData: UseFileOptions["loadData"],
   onToast: UseFileOptions["onToast"],
+  getDocumentId: () => string,
   onAdopt?: () => void,
-): Promise<void> {
+): Promise<LoadResult> {
   try {
     await assertBrowserFileNotBinary(file);
     const format = formatFromPath(file.name);
@@ -858,11 +946,16 @@ async function loadBrowserFile(
         format,
       });
       if (loaded === false) {
-        return;
+        return { name: file.name, status: "cancelled", message: null };
       }
       onAdopt?.();
-      onToast(info.unterminatedQuote ? t("toastLoadedUnterminatedQuote") : t("toastLoaded"));
-      return;
+      return {
+        name: file.name,
+        status: "loaded",
+        message: null,
+        warning: info.unterminatedQuote ? t("toastLoadedUnterminatedQuote") : undefined,
+        documentId: getDocumentId(),
+      };
     }
 
     // The browser build only reads and writes UTF-8. Decode strictly: a
@@ -885,12 +978,22 @@ async function loadBrowserFile(
       format,
     });
     if (loaded === false) {
-      return;
+      return { name: file.name, status: "cancelled", message: null };
     }
     onAdopt?.();
-    onToast(parsed.notice ?? t("toastLoaded"));
+    return {
+      name: file.name,
+      status: "loaded",
+      message: null,
+      warning: parsed.notice ?? undefined,
+      documentId: getDocumentId(),
+    };
   } catch (error) {
-    onToast(loadErrorMessage(error));
+    return {
+      name: file.name,
+      status: "failed",
+      message: loadErrorMessage(error),
+    };
   }
 }
 
@@ -931,6 +1034,7 @@ function serializeOptions(meta: SheetMeta, format: FileFormat): SerializeOptions
     markdown: keptMarkdownLayout(meta, format),
     trailingNewline: sameFormat(meta, format) ? meta.trailingNewline : undefined,
     structured: sameFormat(meta, format) ? meta.structured : undefined,
+    blankText: sameFormat(meta, format) ? meta.blankSource : undefined,
   };
 }
 
@@ -960,6 +1064,7 @@ function savedShape(
     markdown: keptMarkdownLayout(meta, format),
     trailingNewline: format === "csv" || format === "tsv" ? hasTrailingNewline(content) : undefined,
     structured,
+    blankSource: sameFormat(meta, format) ? meta.blankSource : undefined,
   };
 }
 

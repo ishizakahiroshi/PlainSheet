@@ -217,9 +217,9 @@ describe("browser file operation safety", () => {
       render(<App />);
       await showMessage("not-utf8.csv", [Uint8Array.of(0x83, 0x65)]);
       expect(screen.getByText(t("toastLoadNotUtf8"))).toBeInTheDocument();
-      act(() => void vi.advanceTimersByTime(6000));
+      act(() => void vi.advanceTimersByTime(10000));
       expect(screen.getByText(t("toastLoadNotUtf8"))).toBeInTheDocument();
-      act(() => void vi.advanceTimersByTime(4000));
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss this notice" }));
       expect(screen.queryByText(t("toastLoadNotUtf8"))).not.toBeInTheDocument();
 
       await showMessage("ok.csv", ["a,b\n"]);

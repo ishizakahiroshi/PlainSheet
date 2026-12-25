@@ -48,6 +48,9 @@ export type SheetMeta = {
   savedRows?: CellValue[][];
   // A save setting (encoding, newline, ...) changed since the last save.
   settingsChanged?: boolean;
+  // Original text of a file that had no table when opened. Written back as-is
+  // if the sheet is saved while still blank.
+  blankSource?: string;
 };
 
 export type FileStamp = {

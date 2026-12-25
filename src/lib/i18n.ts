@@ -131,13 +131,32 @@ const dictionaries = {
     toastLoadedInvalidUtf8:
       "読み込みました。UTF-8 として読めないバイトが {count} か所あり、� で表示しています。保存するとその部分は � になります",
     toastLoadedGuessedLatin1:
-      "読み込みました。文字コードを Latin-1 と判定しました。文字化けしているときは、設定で文字コードを選んで「この文字コードで開き直す」を押してください",
+      "読み込みました。文字コードを Latin-1 と判定しました。文字化けしているときは、設定の「エンコード」でほかの文字コードを選び、「文字化けを直す」を押してください",
     toastLoadedRoundtrip:
       "読み込みました。この文字コードで保存すると、一部の文字（NEC・IBM 拡張文字など）のバイトが変わります",
     toastLoadedUnterminatedQuote:
       "読み込みました。閉じていない引用符 \" があったため、その引用符を文字として読みました",
+    toastLoadedNoTable:
+      "読み込みました。この文書に表はありません。マスに打って保存すると、文書の最後に表を足します",
     toastSavePermission: "保存する権限がありません",
-    reopenWithEncoding: "この文字コードで開き直す",
+    noticesLabel: "お知らせ",
+    noticeError: "失敗",
+    noticeWarning: "注意",
+    noticeInfo: "お知らせ",
+    noticeDismiss: "このお知らせを閉じる",
+    noticeMore: "ほか {count} 件を見る",
+    noticeLess: "1 件だけ表示",
+    noticeLoadFailed: "{name} を開けませんでした。",
+    noticeLoadSomeFailed: "{total} 個のうち {failed} 個を開けませんでした。",
+    noticeLoadFailedItem: "{name}: {reason}",
+    encodingChoiceTitle: "文字コードを {encoding} にする",
+    encodingChoiceDescription: "{name} は、いま {encoding} として開いています。どちらにしますか。",
+    encodingReload: "文字化けを直す（{encoding} で読み直す）",
+    encodingReloadHelp: "ファイルをもう一度読みます。画面の文字が変わります。",
+    encodingReloadAsksNext: "未保存の編集があるので、消してよいかを次に聞きます。",
+    encodingUseForSaving: "保存するときの文字コードを変える（{encoding}）",
+    encodingUseForSavingHelp: "画面の文字は変わりません。次の保存から {encoding} で書きます。",
+    encodingUtf8Only: "JSON と YAML は、いつも UTF-8 で保存します。",
     filterSearch: "値を検索",
     keysNavigate: "矢印キー / Tab / Enter",
     keysEditCell: "文字を打つ / F2 / ダブルクリック",
@@ -327,13 +346,32 @@ const dictionaries = {
     toastLoadedInvalidUtf8:
       "Loaded. {count} byte sequences are not valid UTF-8 and show as �. Saving writes � there.",
     toastLoadedGuessedLatin1:
-      "Loaded as Latin-1. If the text looks garbled, pick an encoding in Settings and press “Reopen with this encoding”.",
+      "Loaded as Latin-1. If the text looks garbled, pick another encoding in Settings and choose “Fix garbled text”.",
     toastLoadedRoundtrip:
       "Loaded. Saving in this encoding changes the bytes of some characters (NEC / IBM extensions).",
     toastLoadedUnterminatedQuote:
       "Loaded. A quote \" was never closed, so it was read as a character.",
+    toastLoadedNoTable:
+      "Loaded. This document has no table. Type in a cell and save to add one at the end.",
     toastSavePermission: "No permission to save this file",
-    reopenWithEncoding: "Reopen with this encoding",
+    noticesLabel: "Notices",
+    noticeError: "Error",
+    noticeWarning: "Warning",
+    noticeInfo: "Notice",
+    noticeDismiss: "Dismiss this notice",
+    noticeMore: "Show {count} more",
+    noticeLess: "Show one",
+    noticeLoadFailed: "Couldn't open {name}.",
+    noticeLoadSomeFailed: "Couldn't open {failed} of {total} files.",
+    noticeLoadFailedItem: "{name}: {reason}",
+    encodingChoiceTitle: "Change the encoding to {encoding}",
+    encodingChoiceDescription: "{name} is open as {encoding}. What do you want to do?",
+    encodingReload: "Fix garbled text (read again as {encoding})",
+    encodingReloadHelp: "Reads the file again. The text on screen changes.",
+    encodingReloadAsksNext: "You have unsaved edits, so you will be asked before they are dropped.",
+    encodingUseForSaving: "Save as {encoding} from now on",
+    encodingUseForSavingHelp: "The text on screen stays the same. The next save writes {encoding}.",
+    encodingUtf8Only: "JSON and YAML are always saved as UTF-8.",
     filterSearch: "Search values",
     keysNavigate: "Arrows / Tab / Enter",
     keysEditCell: "Type / F2 / Double-click",
@@ -411,9 +449,8 @@ export function getLocale(): Locale {
 
 export function t(key: TranslationKey, values: Record<string, string | number> = {}): string {
   const template = String(dictionaries[currentLocale][key] ?? dictionaries.ja[key]);
-  return Object.entries(values).reduce(
-    (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
-    template,
+  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+    Object.hasOwn(values, name) ? String(values[name]) : match,
   );
 }
 

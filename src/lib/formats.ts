@@ -7,6 +7,7 @@ import type {
   MarkdownLayout,
   Newline,
 } from "../types/sheet";
+import { isBlankRows } from "./blankSheet";
 import { type CsvParseInfo, detectNewline, hasTrailingNewline, parseCsv, serializeCsv } from "./csv";
 import {
   parseJsonTable,
@@ -60,6 +61,8 @@ export type SerializeOptions = {
   trailingNewline?: boolean;
   // JSON / YAML: the values the file held when it was read.
   structured?: StructuredSource;
+  // Original text of a file that held no table; returned unchanged while the sheet stays blank.
+  blankText?: string;
 };
 
 export function serializeTableText(
@@ -69,6 +72,9 @@ export function serializeTableText(
   newline: Newline,
   options: SerializeOptions = {},
 ): string {
+  if (options.blankText !== undefined && isBlankRows(rows)) {
+    return options.blankText;
+  }
   const {
     sanitizeFormulas = false,
     omitEmptyCells = false,

@@ -23,8 +23,6 @@ type SettingsModalProps = {
   onThemeChange: (theme: "light" | "dark" | "system") => void;
   onLocaleChange?: (locale: Locale) => void;
   onUseHeaderRowChange?: (enabled: boolean) => void;
-  // Desktop, for a file opened from disk: read it again in the chosen encoding.
-  onReopenWithEncoding?: () => void;
   onClose: () => void;
 };
 
@@ -49,7 +47,6 @@ export function SettingsModal({
   onThemeChange,
   onLocaleChange,
   onUseHeaderRowChange,
-  onReopenWithEncoding,
   onClose,
 }: SettingsModalProps) {
   if (!open) {
@@ -76,11 +73,6 @@ export function SettingsModal({
               </>
             ) : null}
           </select>
-          {onReopenWithEncoding ? (
-            <button type="button" onClick={onReopenWithEncoding}>
-              {t("reopenWithEncoding")}
-            </button>
-          ) : null}
         </label>
         <label>
           <span>{t("newline")}</span>
