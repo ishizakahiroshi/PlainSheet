@@ -9,6 +9,7 @@ import {
 } from "@glideapps/glide-data-grid";
 import App from "../App";
 import { parseCsv, serializeCsv } from "../lib/csv";
+import { GRID_PALETTES } from "../lib/gridTheme";
 import { setLocale } from "../lib/i18n";
 import { findSearchHits, replaceInRows } from "../lib/search";
 import type { ReplaceRequest, SearchRequest } from "../lib/search.worker";
@@ -1093,7 +1094,10 @@ describe("replace the current search hit", () => {
     expect(screen.getByDisplayValue("C2")).toBeInTheDocument();
     expect(searchControls.getByText(/1\s*\/\s*1/)).toBeInTheDocument();
     expect(grid().highlightRegions).toContainEqual(
-      expect.objectContaining({ range: { x: 2, y: 1, width: 1, height: 1 }, style: "solid-outline" }),
+      expect.objectContaining({
+        range: { x: 2, y: 1, width: 1, height: 1 },
+        color: GRID_PALETTES.light.hitCurrent,
+      }),
     );
     expect(data(3, 3)).toEqual([original[0], original[1], ["A3", "B3", "replacement"]]);
     fireEvent.click(searchControls.getByRole("button", { name: "Replace" }));

@@ -17,7 +17,7 @@ export function Toast({ message, action, onClose }: ToastProps) {
       {action ? (
         <button
           type="button"
-          className="toast__action"
+          className="btn btn--outline toast__action"
           onClick={() => {
             onClose?.();
             action.run();

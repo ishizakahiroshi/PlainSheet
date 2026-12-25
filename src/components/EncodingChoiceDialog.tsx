@@ -68,7 +68,7 @@ export function EncodingChoiceDialog({
         </button>
       </div>
       <div className="modal__actions">
-        <button type="button" onClick={onClose}>
+        <button type="button" className="btn btn--quiet btn--large" onClick={onClose}>
           {t("cancel")}
         </button>
       </div>

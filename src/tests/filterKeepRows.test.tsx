@@ -7,6 +7,7 @@ import {
   type DataEditorProps,
 } from "@glideapps/glide-data-grid";
 import App from "../App";
+import { GRID_PALETTES } from "../lib/gridTheme";
 import { setLocale } from "../lib/i18n";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "../lib/settings";
 import type { CellValue } from "../types/sheet";
@@ -260,7 +261,7 @@ describe("how a kept row looks", () => {
     await start("light");
     await filterOutPaper();
     edit([1, 1], "雑貨");
-    expect(grid().getRowThemeOverride!(1)?.textDark).toBe("#5d6878");
+    expect(grid().getRowThemeOverride!(1)?.textDark).toBe(GRID_PALETTES.light.textMuted);
     expect(grid().getRowThemeOverride!(2)).toBeUndefined();
   });
 
@@ -268,7 +269,7 @@ describe("how a kept row looks", () => {
     await start("dark");
     await filterOutPaper();
     edit([1, 1], "雑貨");
-    expect(grid().getRowThemeOverride!(1)?.textDark).toBe("#aab5c2");
+    expect(grid().getRowThemeOverride!(1)?.textDark).toBe(GRID_PALETTES.dark.textMuted);
   });
 
   it("goes back to normal when the value matches again", async () => {
@@ -278,7 +279,7 @@ describe("how a kept row looks", () => {
     edit([1, 1], "文具");
     const override = grid().getRowThemeOverride!(1);
     expect(override?.textDark).toBeUndefined();
-    expect(override?.bgCell).toBe("#f3f6f9");
+    expect(override?.bgCell).toBe(GRID_PALETTES.light.zebra);
   });
 });
 

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { calculateColumnWidths, clamp, isWideCharacter, measureCell } from "../lib/columnWidth";
+import {
+  calculateColumnWidths,
+  clamp,
+  isWideCharacter,
+  measureCell,
+  shownColumnWidth,
+  storedColumnWidth,
+} from "../lib/columnWidth";
 
 describe("calculateColumnWidths", () => {
   it("returns one width per existing column", () => {
@@ -53,5 +60,21 @@ describe("clamp", () => {
 
   it("clamps above the maximum", () => {
     expect(clamp(900, 72, 420)).toBe(420);
+  });
+});
+
+describe("zoom column width conversion", () => {
+  it("shows and stores a width at every zoom step", () => {
+    const widths = [48, 100, 101, 102, 333, 720];
+    const zooms = [0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6];
+    for (const width of widths) {
+      for (const zoom of zooms) {
+        expect(storedColumnWidth(shownColumnWidth(width, zoom), zoom, width)).toBe(width);
+      }
+    }
+  });
+
+  it("stores the dragged width at 100%", () => {
+    expect(storedColumnWidth(320, 1.6, 100)).toBe(200);
   });
 });

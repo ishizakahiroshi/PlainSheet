@@ -1,11 +1,23 @@
 import type { CellValue, ColumnWidthMap } from "../types/sheet";
 
+export const DEFAULT_COLUMN_WIDTH = 120;
+export const MIN_COLUMN_WIDTH = 48;
+export const MAX_COLUMN_WIDTH = 720;
+
 const MIN_WIDTH = 72;
 const MAX_WIDTH = 420;
 const MAX_SCAN_ROWS = 1000;
 const ASCII_WIDTH = 7.5;
 const WIDE_WIDTH = 15;
 const CELL_PADDING = 32;
+
+export function shownColumnWidth(stored: number, zoom: number): number {
+  return Math.round(stored * zoom);
+}
+
+export function storedColumnWidth(shown: number, zoom: number, previous: number): number {
+  return shownColumnWidth(previous, zoom) === shown ? previous : Math.round(shown / zoom);
+}
 
 export function calculateColumnWidths(rows: readonly (readonly CellValue[])[]): ColumnWidthMap {
   const columnCount = rows.reduce((max, row) => Math.max(max, row.length), 0);

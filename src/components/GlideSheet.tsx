@@ -4,6 +4,7 @@ import {
   DataEditor,
   GridCellKind,
   type DataEditorRef,
+  type DrawCellCallback,
   type EditableGridCell,
   type FillPatternEventArgs,
   type GridCell,
@@ -22,6 +23,15 @@ import type { CellValue, ColumnWidthMap, Range } from "../types/sheet";
 import type { ContextMenuKind } from "./ContextMenu";
 import { TextEditorAtEnd } from "./TextEditorAtEnd";
 import { columnName } from "../lib/columns";
+import {
+  DEFAULT_COLUMN_WIDTH,
+  MAX_COLUMN_WIDTH,
+  MIN_COLUMN_WIDTH,
+  shownColumnWidth,
+  storedColumnWidth,
+} from "../lib/columnWidth";
+import { drawActiveCellFrame } from "../lib/gridDraw";
+import { GRID_PALETTES, gridTheme } from "../lib/gridTheme";
 import { t } from "../lib/i18n";
 import { targetRanges } from "../lib/selectionTarget";
 import { fillAlongAxis, positiveModulo } from "../lib/autofill";
@@ -89,42 +99,12 @@ type GlideSheetProps = {
   ) => void;
 };
 
-const LIGHT_THEME: Partial<Theme> = {
-  accentColor: "#1d6ed8",
-  accentLight: "#dbeafe",
-  bgCell: "#ffffff",
-  bgCellMedium: "#eef2f6",
-  bgHeader: "#edf2f7",
-  bgHeaderHasFocus: "#dde5ee",
-  bgHeaderHovered: "#e5ebf2",
-  textDark: "#18212f",
-  textMedium: "#5d6878",
-  textLight: "#5d6878",
-  textHeader: "#18212f",
-  borderColor: "#cfd8e3",
-  horizontalBorderColor: "#cfd8e3",
-};
-
-const DARK_THEME: Partial<Theme> = {
-  accentColor: "#66a6ff",
-  accentLight: "#153456",
-  bgCell: "#181d23",
-  bgCellMedium: "#222a32",
-  bgHeader: "#222a32",
-  bgHeaderHasFocus: "#2d3844",
-  bgHeaderHovered: "#2d3844",
-  textDark: "#edf2f7",
-  textMedium: "#aab5c2",
-  textLight: "#aab5c2",
-  textHeader: "#edf2f7",
-  borderColor: "#3b4654",
-  horizontalBorderColor: "#3b4654",
-};
-
 const EMPTY_SELECTION: GridSelection = {
   columns: CompactSelection.empty(),
   rows: CompactSelection.empty(),
 };
+
+const EMPTY_INDEXES: number[] = [];
 
 function compactToIndexes(selection: CompactSelection, maxIndex?: number): number[] {
   const indexes: number[] = [];
@@ -166,13 +146,13 @@ type HeaderDragState = {
 export function GlideSheet({
   rows,
   rowSourceIndexes,
-  filteredColumns = [],
-  keptRows = [],
+  filteredColumns = EMPTY_INDEXES,
+  keptRows = EMPTY_INDEXES,
   columnCount,
   sourceRowCount = rows.length,
   columnSourceIndexes,
-  selectedRows = [],
-  selectedColumns = [],
+  selectedRows = EMPTY_INDEXES,
+  selectedColumns = EMPTY_INDEXES,
   hiddenRows,
   hiddenColumns,
   onReveal,
@@ -332,28 +312,20 @@ export function GlideSheet({
           return {
             title: columnName(sourceCol) + (filteredColumns.includes(sourceCol) ? " ●" : ""),
             id: String(sourceCol),
-            width: colWidths[sourceCol] ?? 120,
+            width: shownColumnWidth(colWidths[sourceCol] ?? DEFAULT_COLUMN_WIDTH, zoom),
             hasMenu: true,
           };
         },
       ),
-    [visibleColumnCount, colWidths, toSourceCol, filteredColumns],
+    [visibleColumnCount, colWidths, toSourceCol, filteredColumns, zoom],
   );
 
   const rowCount = Math.max(rows.length + BUFFER_ROWS, MIN_GRID_ROWS);
   const rowHeight = Math.round(28 * zoom);
   const headerHeight = Math.round(32 * zoom);
-  const fontSize = Math.max(11, Math.round(13 * zoom));
 
-  const gridTheme = useMemo<Partial<Theme>>(() => {
-    const base = theme === "dark" ? DARK_THEME : LIGHT_THEME;
-    return {
-      ...base,
-      baseFontStyle: `${fontSize}px`,
-      headerFontStyle: `600 ${fontSize}px`,
-      editorFontSize: `${fontSize}px`,
-    };
-  }, [theme, fontSize]);
+  const palette = GRID_PALETTES[theme];
+  const editorTheme = useMemo<Partial<Theme>>(() => gridTheme(theme, zoom), [theme, zoom]);
 
   const keptRowSet = useMemo(() => new Set(keptRows), [keptRows]);
 
@@ -362,39 +334,71 @@ export function GlideSheet({
       const sourceRow = toSourceRow(row);
       let override: Partial<Theme> | undefined;
       if (headerHighlight && sourceRow === 0) {
-        override = {
-          bgCell: theme === "dark" ? "#2d3844" : "#dde5ee",
-          textDark: theme === "dark" ? "#edf2f7" : "#18212f",
-        };
+        override = { bgCell: palette.headerRow };
       } else if (zebra && row % 2 === 1) {
-        override = {
-          bgCell: theme === "dark" ? "#14191f" : "#f3f6f9",
-        };
+        override = { bgCell: palette.zebra };
       }
       if (keptRowSet.has(sourceRow)) {
-        const palette = theme === "dark" ? DARK_THEME : LIGHT_THEME;
         return {
           ...override,
-          textDark: palette.textMedium,
+          textDark: palette.textMuted,
         };
       }
       return override;
     },
-    [headerHighlight, zebra, theme, toSourceRow, keptRowSet],
+    [headerHighlight, zebra, palette, toSourceRow, keptRowSet],
+  );
+
+  const activeHitCoords = useMemo<[number, number] | null>(() => {
+    if (!activeSearchHit) return null;
+    const [rowText, colText] = activeSearchHit.split(":");
+    const row = Number(rowText);
+    const col = Number(colText);
+    return Number.isInteger(row) && Number.isInteger(col) ? [row, col] : null;
+  }, [activeSearchHit]);
+
+  const activeHitThemeOverride = useMemo<Partial<Theme>>(
+    () => ({ textDark: palette.onHitCurrent, bgCell: palette.hitCurrent }),
+    [palette],
   );
 
   const getCellContent = useCallback(
     (cell: Item): GridCell => {
       const [col, row] = cell;
-      const data = rows[row]?.[toSourceCol(col)] ?? "";
-      return {
-        kind: GridCellKind.Text,
-        data,
-        displayData: data,
-        allowOverlay: true,
-      };
+      const sourceCol = toSourceCol(col);
+      const data = rows[row]?.[sourceCol] ?? "";
+      const isActiveHit =
+        activeHitCoords !== null &&
+        toSourceRow(row) === activeHitCoords[0] &&
+        sourceCol === activeHitCoords[1];
+      return isActiveHit
+        ? {
+            kind: GridCellKind.Text,
+            data,
+            displayData: data,
+            allowOverlay: true,
+            themeOverride: activeHitThemeOverride,
+          }
+        : {
+            kind: GridCellKind.Text,
+            data,
+            displayData: data,
+            allowOverlay: true,
+          };
     },
-    [rows, toSourceCol],
+    [rows, toSourceCol, toSourceRow, activeHitCoords, activeHitThemeOverride],
+  );
+
+  const activeCellCol = gridSelection.current?.cell[0];
+  const activeCellRow = gridSelection.current?.cell[1];
+  const drawCell = useCallback<DrawCellCallback>(
+    (args, drawContent) => {
+      drawContent();
+      if (args.col === activeCellCol && args.row === activeCellRow) {
+        drawActiveCellFrame(args.ctx, args.rect, palette.accent);
+      }
+    },
+    [activeCellCol, activeCellRow, palette.accent],
   );
 
   const onCellEdited = useCallback(
@@ -768,13 +772,13 @@ export function GlideSheet({
         continue;
       }
       regions.push({
-        color: key === activeSearchHit ? "#ffd34d66" : "#fff3b033",
+        color: key === activeSearchHit ? palette.hitCurrent : palette.hit,
         range: { x: col, y: visibleRow, width: 1, height: 1 },
-        style: key === activeSearchHit ? "solid-outline" : "no-outline",
+        style: "no-outline",
       });
     }
     return regions;
-  }, [searchHits, activeSearchHit, toVisibleRow, toVisibleCol, rowSourceIndexes]);
+  }, [searchHits, activeSearchHit, toVisibleRow, toVisibleCol, rowSourceIndexes, palette]);
 
   const handledScrollNonce = useRef(scrollNonce);
   useEffect(() => {
@@ -1046,9 +1050,9 @@ export function GlideSheet({
 
   const rowMarkerTheme = useMemo(
     () => ({
-      bgCell: theme === "dark" ? "#222a32" : "#edf2f7",
+      bgCell: palette.frame,
     }),
-    [theme],
+    [palette],
   );
 
   return (
@@ -1067,9 +1071,10 @@ export function GlideSheet({
         height="100%"
         columns={columns}
         rows={rowCount}
-        theme={gridTheme}
+        theme={editorTheme}
         getRowThemeOverride={getRowThemeOverride}
         getCellContent={getCellContent}
+        drawCell={drawCell}
         onCellEdited={onCellEdited}
         onVisibleRegionChanged={onViewportChanged}
         onMouseMove={handleMouseMove}
@@ -1080,6 +1085,9 @@ export function GlideSheet({
         freezeColumns={Math.max(0, freezeColumns)}
         rowHeight={rowHeight}
         headerHeight={headerHeight}
+        minColumnWidth={shownColumnWidth(MIN_COLUMN_WIDTH, zoom)}
+        maxColumnWidth={shownColumnWidth(MAX_COLUMN_WIDTH, zoom)}
+        rowMarkerWidth={Math.round(48 * zoom)}
         keybindings={GRID_KEYBINDINGS}
         provideEditor={provideEditor}
         onFinishedEditing={handleFinishedEditing}
@@ -1096,12 +1104,20 @@ export function GlideSheet({
         gridSelection={gridSelection}
         onGridSelectionChange={handleGridSelectionChange}
         onColumnResizeStart={() => onColumnResizeStart?.()}
-        onColumnResizeEnd={(_column, newSize, colIndex) =>
-          onColumnResizeEnd?.(toSourceCol(colIndex), newSize)
-        }
-        onColumnResize={(_column, newSize, colIndex) =>
-          onColumnResize(toSourceCol(colIndex), newSize)
-        }
+        onColumnResizeEnd={(_column, newSize, colIndex) => {
+          const sourceCol = toSourceCol(colIndex);
+          onColumnResizeEnd?.(
+            sourceCol,
+            storedColumnWidth(newSize, zoom, colWidths[sourceCol] ?? DEFAULT_COLUMN_WIDTH),
+          );
+        }}
+        onColumnResize={(_column, newSize, colIndex) => {
+          const sourceCol = toSourceCol(colIndex);
+          onColumnResize(
+            sourceCol,
+            storedColumnWidth(newSize, zoom, colWidths[sourceCol] ?? DEFAULT_COLUMN_WIDTH),
+          );
+        }}
         onCellContextMenu={(cell, event) => {
           event.preventDefault();
           suppressContextSelection.current = true;

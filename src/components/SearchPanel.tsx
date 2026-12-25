@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Replace, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Replace, ReplaceAll, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { t } from "../lib/i18n";
 
@@ -100,21 +100,39 @@ export function SearchPanel({
       <div className="searchPanel__count">
         {total === 0 ? t("noMatches") : t("matchCount", { current: current + 1, total })}
       </div>
-      <button type="button" className="toolbar__iconButton" aria-label={t("previous")} onClick={onPrevious}>
+      <button
+        type="button"
+        className="btn btn--quiet btn--icon"
+        aria-label={t("previous")}
+        title={t("previous")}
+        onClick={onPrevious}
+      >
         <ChevronUp size={16} aria-hidden="true" />
       </button>
-      <button type="button" className="toolbar__iconButton" aria-label={t("next")} onClick={onNext}>
+      <button
+        type="button"
+        className="btn btn--quiet btn--icon"
+        aria-label={t("next")}
+        title={t("next")}
+        onClick={onNext}
+      >
         <ChevronDown size={16} aria-hidden="true" />
       </button>
-      <button type="button" className="toolbar__button" aria-label={t("replace")} onClick={onReplace}>
+      <button type="button" className="btn btn--outline" aria-label={t("replace")} onClick={onReplace}>
         <Replace size={15} aria-hidden="true" />
         <span>{t("replace")}</span>
       </button>
-      <button type="button" className="toolbar__button" aria-label={t("replaceAll")} onClick={onReplaceAll}>
-        <Replace size={15} aria-hidden="true" />
+      <button type="button" className="btn btn--outline" aria-label={t("replaceAll")} onClick={onReplaceAll}>
+        <ReplaceAll size={15} aria-hidden="true" />
         <span>{t("replaceAll")}</span>
       </button>
-      <button type="button" className="toolbar__iconButton" aria-label={t("close")} onClick={onClose}>
+      <button
+        type="button"
+        className="btn btn--quiet btn--icon"
+        aria-label={t("close")}
+        title={t("close")}
+        onClick={onClose}
+      >
         <X size={16} aria-hidden="true" />
       </button>
     </aside>

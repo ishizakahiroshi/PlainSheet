@@ -97,6 +97,21 @@ export function loadSettings(): AppSettings {
   }
 }
 
+export function ensureFirstRunSettings(): AppSettings {
+  if (typeof localStorage === "undefined") {
+    return loadSettings();
+  }
+  try {
+    const existing = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (existing === null) {
+      saveSettings({ ...DEFAULT_SETTINGS, theme: "system", recentFiles: [] });
+    }
+  } catch {
+    // Storage unavailable — fall through to loadSettings() so pre-render and App match.
+  }
+  return loadSettings();
+}
+
 export function saveSettings(settings: AppSettings): void {
   if (typeof localStorage === "undefined") {
     return;

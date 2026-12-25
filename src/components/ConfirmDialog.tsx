@@ -30,11 +30,16 @@ export function ConfirmDialog({
       onClose={onCancel}
     >
       <div className="modal__actions">
-        <button type="button" aria-label={t("cancel")} onClick={onCancel}>
+        <button
+          className="btn btn--quiet btn--large"
+          type="button"
+          aria-label={t("cancel")}
+          onClick={onCancel}
+        >
           {t("cancel")}
         </button>
         <button
-          className="dangerButton"
+          className="btn btn--outline btn--danger btn--large"
           type="button"
           aria-label={t("deleteAction")}
           onClick={onConfirm}

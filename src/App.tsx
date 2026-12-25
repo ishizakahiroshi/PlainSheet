@@ -62,7 +62,13 @@ import {
   type HistoryEntry,
   type SheetView,
 } from "./types/sheet";
-import { calculateColumnWidths } from "./lib/columnWidth";
+import {
+  calculateColumnWidths,
+  DEFAULT_COLUMN_WIDTH,
+  MAX_COLUMN_WIDTH,
+  MIN_COLUMN_WIDTH,
+} from "./lib/columnWidth";
+import { applyTheme, resolveTheme, systemPrefersDark, type ResolvedTheme } from "./lib/theme";
 import {
   boundedIndexes,
   indexesBetween,
@@ -227,20 +233,18 @@ export default function App() {
     document.documentElement.lang = settings.locale;
   }, [settings.locale]);
 
-  const [systemIsDark, setSystemIsDark] = useState(() =>
-    typeof window !== "undefined"
-      ? window.matchMedia("(prefers-color-scheme: dark)").matches
-      : false,
-  );
-  const effectiveTheme: "light" | "dark" =
-    settings.theme === "system" ? (systemIsDark ? "dark" : "light") : settings.theme;
+  const [systemIsDark, setSystemIsDark] = useState(() => systemPrefersDark());
+  const effectiveTheme: ResolvedTheme = resolveTheme(settings.theme, systemIsDark);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = effectiveTheme;
+    applyTheme(effectiveTheme);
   }, [effectiveTheme]);
 
   useEffect(() => {
     if (settings.theme !== "system") {
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1228,9 +1232,11 @@ export default function App() {
       widths = { ...sheet.colWidths };
     indexes.forEach((i) => {
       widths[i] =
-        width === undefined ? (fitted[i] ?? 120) : Math.max(48, Math.min(720, Math.round(width)));
+        width === undefined
+          ? (fitted[i] ?? DEFAULT_COLUMN_WIDTH)
+          : Math.max(MIN_COLUMN_WIDTH, Math.min(MAX_COLUMN_WIDTH, Math.round(width)));
     });
-    if (indexes.every((i) => (sheet.colWidths[i] ?? 120) === widths[i])) return;
+    if (indexes.every((i) => (sheet.colWidths[i] ?? DEFAULT_COLUMN_WIDTH) === widths[i])) return;
     recordBeforeChange();
     sheet.setColWidths(widths);
   };
@@ -1253,7 +1259,10 @@ export default function App() {
       resizeTransaction.current = null;
       return;
     }
-    transaction.widths[col] = Math.max(48, Math.min(720, Math.round(width)));
+    transaction.widths[col] = Math.max(
+      MIN_COLUMN_WIDTH,
+      Math.min(MAX_COLUMN_WIDTH, Math.round(width)),
+    );
     sheet.setColWidths({ ...transaction.widths });
   };
   const endColumnResize = (col: number, width: number) => {
@@ -1269,7 +1278,8 @@ export default function App() {
       if (revision.current.id !== transaction.id) return;
       if (
         Object.entries(transaction.widths).some(
-          ([key, value]) => value !== (transaction.entry.colWidths?.[Number(key)] ?? 120),
+          ([key, value]) =>
+            value !== (transaction.entry.colWidths?.[Number(key)] ?? DEFAULT_COLUMN_WIDTH),
         )
       ) {
         history.record(transaction.entry.rows, transaction.entry.selection, transaction.entry);
@@ -1751,7 +1761,7 @@ export default function App() {
       menuItems.push({ label: t("showAll"), action: showAll });
     if (menuTarget.kind === "column" && contextMenu) {
       const col = contextMenu.col,
-        width = sheet.colWidths[col] ?? 120;
+        width = sheet.colWidths[col] ?? DEFAULT_COLUMN_WIDTH;
       add(
         t("recalculateColumn"),
         () => resizeColumns(indexes),
@@ -1938,15 +1948,24 @@ export default function App() {
           />
           {(view.hiddenRows.length > 0 || view.hiddenColumns.length > 0) && (
             <div className="visibilityBar" aria-label={t("showAll")}>
-              <button onClick={showAll}>{t("showAll")}</button>
+              <button type="button" className="btn btn--outline" onClick={showAll}>
+                {t("showAll")}
+              </button>
               {hiddenGroups(view.hiddenRows).map((group) => (
-                <button key={`r${group[0]}`} onClick={() => changeVisibility("row", false, group)}>
+                <button
+                  key={`r${group[0]}`}
+                  type="button"
+                  className="btn btn--outline"
+                  onClick={() => changeVisibility("row", false, group)}
+                >
                   {t("revealRows", { ranges: targetRanges(group) })}
                 </button>
               ))}
               {hiddenGroups(view.hiddenColumns).map((group) => (
                 <button
                   key={`c${group[0]}`}
+                  type="button"
+                  className="btn btn--outline"
                   onClick={() => changeVisibility("column", false, group)}
                 >
                   {t("revealColumns", { ranges: targetRanges(group, true) })}

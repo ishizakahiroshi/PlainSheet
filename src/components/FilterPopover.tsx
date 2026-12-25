@@ -123,6 +123,7 @@ export function FilterPopover({
       <div className="filterPopover__actions">
         <button
           type="button"
+          className="btn btn--outline"
           onClick={() =>
             setChecked((current) => {
               const next = new Set(current);
@@ -141,6 +142,7 @@ export function FilterPopover({
         </button>
         <button
           type="button"
+          className="btn btn--outline"
           onClick={() => {
             onApply(state.col, null);
             onClose();
@@ -191,12 +193,12 @@ export function FilterPopover({
         ) : null}
       </div>
       <div className="filterPopover__footer">
-        <button type="button" onClick={onClose}>
+        <button type="button" className="btn btn--quiet" onClick={onClose}>
           {t("cancel")}
         </button>
         <button
           type="button"
-          className="filterPopover__apply"
+          className="btn btn--primary"
           onClick={() => {
             // Not a count: `checked` can hold values that are no longer in the column.
             if (values.every((value) => checked.has(value))) {

@@ -43,7 +43,7 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
         </tbody>
       </table>
       <div className="modal__actions">
-        <button type="button" aria-label={t("close")} onClick={onClose}>
+        <button className="btn btn--outline btn--large" type="button" aria-label={t("close")} onClick={onClose}>
           {t("close")}
         </button>
       </div>

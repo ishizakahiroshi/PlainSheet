@@ -64,7 +64,12 @@ export function NoticeBar({ notices, onDismiss }: NoticeBarProps) {
               {notice.actions && notice.actions.length > 0 ? (
                 <div className="notice__actions">
                   {notice.actions.map((action, index) => (
-                    <button key={`${index}:${action.label}`} type="button" onClick={action.run}>
+                    <button
+                      key={`${index}:${action.label}`}
+                      type="button"
+                      className="btn btn--outline"
+                      onClick={action.run}
+                    >
                       {action.label}
                     </button>
                   ))}
@@ -72,7 +77,7 @@ export function NoticeBar({ notices, onDismiss }: NoticeBarProps) {
               ) : null}
               <button
                 type="button"
-                className="notice__close"
+                className="btn btn--quiet btn--icon notice__close"
                 aria-label={t("noticeDismiss")}
                 title={t("noticeDismiss")}
                 onClick={() => onDismiss(notice.id)}
@@ -85,7 +90,7 @@ export function NoticeBar({ notices, onDismiss }: NoticeBarProps) {
       </div>
       {notices.length > 1 ? (
         <button
-          className="noticeBar__more"
+          className="btn btn--quiet noticeBar__more"
           type="button"
           aria-expanded={open}
           onClick={() => setExpanded((value) => !value)}
