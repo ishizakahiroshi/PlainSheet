@@ -162,7 +162,8 @@ function buildRows(
   text: string,
 ): ParsedStructured {
   const headers = Array.from(new Set(records.flatMap((record) => Object.keys(record))));
-  if (headers.length === 0) {
+  // Empty objects still need one row each, even when there are no headers.
+  if (records.length === 0) {
     return { rows: [], source: undefined };
   }
   // Keys come from the file: "toString" or "__proto__" must not reach Object.prototype.
