@@ -19,6 +19,8 @@ PlainSheet opens CSV and other plain text table files as a clean editable sheet,
 
 ## Install
 
+**Microsoft Store** (Windows 11, x64) — install from the [PlainSheet page on the Microsoft Store](https://apps.microsoft.com/detail/9NZXNXNG8H5J). It is free. Store updates are published separately, so the Store version can be older than the latest release below.
+
 **npm** (Windows x64, Linux x64, macOS Apple silicon) — installs the desktop app for your platform:
 
 ```sh
@@ -36,11 +38,11 @@ npm install -g plainsheet # install, then run `plainsheet` or `plainsheet data.c
 
 Each release lists SHA-256 checksums in `SHA256SUMS.txt`; the npm packages carry the same files.
 
-The builds are not code-signed. A file downloaded in a browser can trigger a Windows SmartScreen or macOS Gatekeeper warning on first start; installing through npm avoids the browser download. Linux needs WebKitGTK 4.1 (for example `libwebkit2gtk-4.1-0`), and Windows needs the WebView2 Runtime that Windows 11 and current Windows 10 already include.
+The npm and download builds are not code-signed. A file downloaded in a browser can trigger a Windows SmartScreen or macOS Gatekeeper warning on first start; installing through npm avoids the browser download. Linux needs WebKitGTK 4.1 (for example `libwebkit2gtk-4.1-0`), and Windows needs the WebView2 Runtime that Windows 11 and current Windows 10 already include.
 
 ## Status
 
-PlainSheet is at `v0.1.4`. It is optimized for small to medium plain text tables; files larger than 50 MB are not opened by the desktop app. Richer export options and Git diff helpers are planned after the first release. See [CHANGELOG.md](CHANGELOG.md).
+PlainSheet is at `v0.1.5`. It is optimized for small to medium plain text tables; files larger than 50 MB are not opened by the desktop app. Richer export options and Git diff helpers are planned after the first release. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 

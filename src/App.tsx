@@ -30,8 +30,9 @@ import { setLocale, t } from "./lib/i18n";
 import { parseCellRef } from "./lib/cellref";
 import { sortRows, type SortDirection } from "./lib/sort";
 import { MAX_ZOOM, MIN_ZOOM, pushRecentFile, ZOOM_STEP } from "./lib/settings";
+import { settingsChangedSince } from "./lib/saveSettings";
 import { useDocuments, type ActiveDocumentLive, type DocumentSnapshot } from "./hooks/useDocuments";
-import { isTauriRuntime, useFile } from "./hooks/useFile";
+import { isTauriRuntime, useFile, type SaveOutcome } from "./hooks/useFile";
 import { useFilter } from "./hooks/useFilter";
 import { useHistory } from "./hooks/useHistory";
 import { useSelection } from "./hooks/useSelection";
@@ -378,24 +379,36 @@ export default function App() {
   );
 
   const completeSave = useCallback(
-    (
-      docId: string,
-      savedRows: CellValue[][],
-      meta: Partial<SheetMeta>,
-      options?: { keepDirty?: boolean },
-    ) => {
-      // A download leaves the file as it was; a write puts these rows on disk.
-      const saved = options?.keepDirty ? meta : { ...meta, savedRows, settingsChanged: false };
-      if (workspace.getActiveId() === docId) {
-        // Edits made while the write was pending are not on disk yet.
-        sheet.setMeta(
-          options?.keepDirty ? saved : { ...saved, dirty: !sameRows(rowsRef.current, savedRows) },
-        );
+    (docId: string, savedRows: CellValue[][], meta: Partial<SheetMeta>, outcome: SaveOutcome) => {
+      const active = workspace.getActiveId() === docId;
+      if ("keepDirty" in outcome) {
+        // A download leaves the file as it was.
+        if (active) {
+          sheet.setMeta(meta);
+        } else {
+          workspace.updateDocumentMeta(docId, () => meta);
+        }
         return;
       }
-      workspace.updateDocumentMeta(docId, (doc) =>
-        options?.keepDirty ? saved : { ...saved, dirty: !sameRows(doc.rows, savedRows) },
-      );
+      // The write put these rows in the file with the save settings the save
+      // started with. Edits and setting changes made while it was pending are
+      // not in the file yet: the tab stays unsaved and keeps their values.
+      const settle = (rows: CellValue[][], live: SheetMeta): Partial<SheetMeta> => {
+        const pending = settingsChangedSince(outcome.startedWith, live);
+        const settingsChanged = Object.keys(pending).length > 0;
+        return {
+          ...meta,
+          ...pending,
+          savedRows,
+          settingsChanged,
+          dirty: settingsChanged || !sameRows(rows, savedRows),
+        };
+      };
+      if (active) {
+        sheet.setMeta(settle(rowsRef.current, metaRef.current));
+        return;
+      }
+      workspace.updateDocumentMeta(docId, (doc) => settle(doc.rows, doc.meta));
     },
     [sheet, workspace],
   );

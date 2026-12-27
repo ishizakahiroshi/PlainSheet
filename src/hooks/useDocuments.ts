@@ -181,7 +181,8 @@ export function useDocuments(initial?: DocumentSnapshot) {
 
   const switchTo = useCallback((id: string, live?: ActiveDocumentLive): DocumentSnapshot | null => {
     if (id === activeIdRef.current) {
-      return documentsRef.current.find((doc) => doc.id === id) ?? null;
+      // Reapplying the stored snapshot would discard live edits and undo history.
+      return null;
     }
     // Snapshot the live active doc before switching so we read the pre-capture list.
     let frozen: DocumentSnapshot[] | null = null;
