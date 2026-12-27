@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { GridCellKind, type DataEditorProps } from "@glideapps/glide-data-grid";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import App from "../App";
 import { fillAlongAxis } from "../lib/autofill";
 import { streamFileText, TextEncodingError } from "../lib/csv";
@@ -259,6 +260,47 @@ describe("tab switches while a save is pending (F-06)", () => {
     });
     expect(harness.writes[0]!.content).toBe("id,name\n1,FIRST\n");
     expect(tabNames()).toEqual(["● a.csv"]);
+  });
+});
+
+it("keeps edits and undo when the active tab is selected again", async () => {
+  render(<App />);
+  await openPath(A);
+  await openPath(B);
+  await edit(1, 1, "EDITED");
+
+  const tab = screen.getByRole("tab", { name: /b\.csv/ });
+  fireEvent.click(tab);
+  expect(cell(1, 1)).toBe("EDITED");
+  expect(tabNames()).toEqual(["a.csv", "● b.csv"]);
+
+  fireEvent.click(screen.getByRole("tab", { name: /a\.csv/ }));
+  expect(cell(1, 1)).toBe("orig-a");
+  fireEvent.click(tab);
+  expect(cell(1, 1)).toBe("EDITED");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(cell(1, 1)).toBe("orig-b");
+  expect(tabNames()).toEqual(["a.csv", "b.csv"]);
+});
+
+describe.each(["json", "yaml"])("saving %s records", (format) => {
+  it.each([
+    { label: "empty objects", rows: [{}, {}] },
+    { label: "ordinary objects", rows: [{ n: 1, active: true }] },
+    { label: "mixed objects", rows: [{}, { n: 2 }, {}] },
+    { label: "an empty array", rows: [] },
+  ])("preserves $label", async ({ rows }) => {
+    const path = `C:\\work\\rows.${format}`;
+    const json = format === "json";
+    harness.files.set(path, json ? JSON.stringify(rows) : stringifyYaml(rows));
+    render(<App />);
+    await openPath(path);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+
+    expect(harness.writes).toHaveLength(1);
+    const saved = harness.writes[0]!;
+    expect(saved.path).toBe(path);
+    expect(json ? JSON.parse(saved.content) : parseYaml(saved.content)).toStrictEqual(rows);
   });
 });
 
