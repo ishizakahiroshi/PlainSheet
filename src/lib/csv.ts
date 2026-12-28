@@ -4,6 +4,8 @@ export type CsvParseInfo = {
   // Set when a quoted field never closed. The quote was then read as an
   // ordinary character so the rest of the file keeps its rows and columns.
   unterminatedQuote?: boolean;
+  // Dominant record separator, excluding line breaks inside quoted cells.
+  newline?: Newline;
 };
 
 export function parseCsv(
@@ -27,12 +29,14 @@ export function serializeCsv(
   newline: Newline = "LF",
   sanitizeFormulas = false,
   trailingNewline = false,
+  quoteOtherDelimiters = false,
 ): string {
   const lineBreak = newline === "CRLF" ? "\r\n" : "\n";
+  const quoteOthers = sanitizeFormulas || quoteOtherDelimiters;
   const body = rows
     .map((row, index) => {
       const line = row
-        .map((cell) => serializeCell(cell, delimiter, sanitizeFormulas))
+        .map((cell) => serializeCell(cell, delimiter, sanitizeFormulas, quoteOthers))
         .join(delimiter);
       // Without a final line break, an unquoted final blank record is
       // indistinguishable from a trailing line ending (or an empty file). Keep
@@ -55,13 +59,18 @@ const FORMULA_PREFIX = new RegExp("^[\\u0000-\\u001f\\uFEFF]*[=+\\-@\\t\\r\\n]")
 // Every delimiter PlainSheet reads (and a spreadsheet may split on).
 const DELIMITERS: readonly Delimiter[] = [",", "\t", ";", "|"];
 
-function serializeCell(cell: CellValue, delimiter: Delimiter, sanitizeFormulas = false): string {
+function serializeCell(
+  cell: CellValue,
+  delimiter: Delimiter,
+  sanitizeFormulas: boolean,
+  quoteOtherDelimiters: boolean,
+): string {
   const value = sanitizeFormulas && FORMULA_PREFIX.test(cell) ? `'${cell}` : cell;
   const mustQuote =
     value.includes(delimiter) ||
-    // With the guard on, also quote other delimiters: a spreadsheet that
-    // splits on one of them would otherwise see a field starting with = + - @.
-    (sanitizeFormulas && DELIMITERS.some((other) => value.includes(other))) ||
+    // Keep a leading U+FEFF in the cell when the file BOM is stripped.
+    value.startsWith("\uFEFF") ||
+    (quoteOtherDelimiters && DELIMITERS.some((other) => value.includes(other))) ||
     value.includes("\"") ||
     value.includes("\r") ||
     value.includes("\n") ||
@@ -95,14 +104,18 @@ export function hasTrailingNewline(text: string): boolean {
 }
 
 export function detectDelimiter(text: string): Delimiter {
-  const sample = text.split(/\r\n|\n|\r/, 5).join("\n");
-  const candidates = DELIMITERS;
+  // Sample complete records with all candidate delimiters active. That way
+  // a quote after a comma also hides semicolons and line breaks inside it.
+  const state = createStreamState();
+  const sample = Array.from({ length: 5 }, () => new Map<string, number>());
+  state.separatorCounts = sample;
+  feedCsvChunk(state, text.replace(/^\uFEFF?[\r\n]+/, ""), state.delimiter, true);
+  finishCsvStream(state);
 
   let best: Delimiter = ",";
   let bestScore = -1;
-  for (const delimiter of candidates) {
-    const rows = parseCsv(sample, delimiter);
-    const counts = rows.map((row) => row.length);
+  for (const delimiter of DELIMITERS) {
+    const counts = sample.map((row) => 1 + (row.get(delimiter) ?? 0));
     const max = Math.max(0, ...counts);
     const consistency = counts.filter((count) => count === max).length;
     // Weight by how many rows actually agree on the column count first, so a
@@ -138,7 +151,11 @@ type StreamParseState = {
   // Read the next opening quote as an ordinary character (replaying an
   // unterminated quoted field).
   literalQuote: boolean;
+  // During delimiter detection, collect each record's unquoted separators.
+  separatorCounts?: Map<string, number>[];
   endedWithRowBreak: boolean;
+  // CRLF count minus LF count, outside quoted cells.
+  newlineBalance: number;
   // A "\r" that landed on the last character of a chunk: the matching "\n"
   // may arrive as the first character of the next chunk, so the row break is
   // already emitted and the "\n" must be swallowed then instead of producing
@@ -161,6 +178,7 @@ function createStreamState(delimiter: Delimiter = ","): StreamParseState {
     raw: "",
     literalQuote: false,
     endedWithRowBreak: false,
+    newlineBalance: 0,
     pendingCR: false,
     pendingQuote: false,
   };
@@ -197,6 +215,7 @@ export function feedCsvChunk(
   if (state.pendingCR && source.length > 0) {
     state.pendingCR = false;
     if (source.charCodeAt(0) === 0x0a) {
+      state.newlineBalance += 1;
       startIndex = 1;
     }
   }
@@ -249,7 +268,11 @@ export function feedCsvChunk(
       continue;
     }
 
-    if (char === delimiter) {
+    if (char === delimiter || (state.separatorCounts && DELIMITERS.includes(char as Delimiter))) {
+      const counts = state.separatorCounts?.[state.rows.length];
+      if (counts) {
+        counts.set(char, (counts.get(char) ?? 0) + 1);
+      }
       pushStreamCell(state);
       continue;
     }
@@ -257,13 +280,19 @@ export function feedCsvChunk(
     if (char === "\r" || char === "\n") {
       if (char === "\r") {
         if (next === "\n") {
+          state.newlineBalance += 1;
           index += 1;
         } else if (next === undefined) {
           // The "\n" (if any) arrives with the next chunk; swallow it there.
           state.pendingCR = true;
         }
+      } else {
+        state.newlineBalance -= 1;
       }
       pushStreamRow(state);
+      if (state.separatorCounts && state.rows.length >= state.separatorCounts.length) {
+        break;
+      }
       continue;
     }
 
@@ -311,6 +340,9 @@ export function finishCsvStream(state: StreamParseState, info?: CsvParseInfo): C
   if (!state.endedWithRowBreak || state.row.length > 0 || state.cell.length > 0 || state.quotedCell) {
     pushStreamCell(state);
     state.rows.push(state.row);
+  }
+  if (info) {
+    info.newline = state.newlineBalance > 0 ? "CRLF" : "LF";
   }
   return state.rows;
 }

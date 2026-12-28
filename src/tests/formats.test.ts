@@ -1,7 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { parseTableText, serializeTableText } from "../lib/formats";
+import { detectDelimiter } from "../lib/csv";
+import { parseTableDocument, parseTableText, serializeTableText } from "../lib/formats";
 
 describe("table formats", () => {
+  it("keeps a formula in one column without enabling the guard", () => {
+    const rows = [["00123"], ["=SUM(1;2)"], [""]];
+    const text = serializeTableText(rows, "csv", ",", "LF");
+    expect(parseTableText(text, "csv", detectDelimiter(text))).toEqual(rows);
+  });
+
+  it("keeps a quoted leading BOM as cell text", () => {
+    const rows = [["\uFEFF00123", "=A1"]];
+    const text = serializeTableText(rows, "csv", ",", "LF");
+    expect(parseTableText(text, "csv", ",")).toEqual(rows);
+  });
+
+  it("keeps CSV record endings independent of line breaks inside cells", () => {
+    for (const text of ['id,note\r\n00123,"a\nb\nc"', 'id,note\n00123,"a\r\nb\r\nc"']) {
+      const { rows, meta } = parseTableDocument(text, "csv", ",");
+      expect(serializeTableText(rows, "csv", ",", meta.newline!)).toBe(text);
+    }
+  });
+
+  it("preserves escapes in untouched JSON strings", () => {
+    const value = '"\\u00300123\\u000a\\u0022"';
+    const { rows, meta } = parseTableDocument('[{"code":' + value + '}]', "json", ",");
+    expect(serializeTableText(rows, "json", ",", "LF", meta)).toContain(value);
+  });
+
+  it("keeps exact numbers when a formula is edited inside a JSON cell", () => {
+    const text = '[{"o":{"n":9007199254740993,"s":"=A1","v":1.50}}]';
+    const { rows, meta } = parseTableDocument(text, "json", ",");
+    rows[1]![0] = rows[1]![0]!.replace("=A1", "=B1");
+    const saved = serializeTableText(rows, "json", ",", "LF", meta);
+    expect(parseTableText(saved, "json", ",")).toEqual(rows);
+  });
+
   it("parses a markdown table", () => {
     expect(
       parseTableText(
