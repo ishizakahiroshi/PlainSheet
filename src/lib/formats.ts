@@ -7,7 +7,14 @@ import type {
   MarkdownLayout,
   Newline,
 } from "../types/sheet";
-import { type CsvParseInfo, detectNewline, hasTrailingNewline, parseCsv, serializeCsv } from "./csv";
+import {
+  type CsvParseInfo,
+  detectDelimiter,
+  detectNewline,
+  hasTrailingNewline,
+  parseCsv,
+  serializeCsv,
+} from "./csv";
 import {
   parseJsonTable,
   parseYamlTable,
@@ -34,7 +41,10 @@ export function parseTableDocument(
   format: FileFormat,
   delimiter: Delimiter,
 ): ParsedTableDocument {
-  const meta: Partial<SheetMeta> = { newline: detectNewline(text) };
+  const meta: Partial<SheetMeta> = {};
+  if (format !== "csv" && format !== "tsv") {
+    meta.newline = detectNewline(text);
+  }
   if (format === "json" || format === "yaml") {
     const parsed = format === "json" ? parseJsonTable(text) : parseYamlTable(text);
     meta.structured = parsed.source;
@@ -46,6 +56,7 @@ export function parseTableDocument(
   }
   const info: CsvParseInfo = {};
   const rows = parseCsv(text, delimiter, info);
+  meta.newline = info.newline ?? "LF";
   meta.trailingNewline = hasTrailingNewline(text);
   return { rows, meta, unterminatedQuote: info.unterminatedQuote === true };
 }
@@ -96,7 +107,13 @@ export function serializeTableText(
       ? serializeMarkdownDocument(rows, newline, markdown)
       : serializeMarkdownTable(rows, newline);
   }
-  return serializeCsv(rows, delimiter, newline, sanitizeFormulas, trailingNewline);
+  const text = serializeCsv(rows, delimiter, newline, sanitizeFormulas, trailingNewline);
+  // CSV reopens with an inferred delimiter. Quote competing separators only
+  // when they would change that choice, without enabling the formula guard.
+  if (format === "csv" && !sanitizeFormulas && detectDelimiter(text) !== delimiter) {
+    return serializeCsv(rows, delimiter, newline, false, trailingNewline, true);
+  }
+  return text;
 }
 
 // The object keys a sheet writes: its header row, widened to the widest row.
