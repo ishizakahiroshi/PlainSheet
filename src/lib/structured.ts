@@ -238,7 +238,7 @@ export function parseJsonTable(text: string): ParsedStructured {
         const compact = compactJson(source);
         return [key, { kind, cell: displayJson(compact), json: compact }];
       }
-      return [key, { kind, cell: cellOf(item), json: JSON.stringify(item) }];
+      return [key, { kind, cell: cellOf(item), json: source ?? JSON.stringify(item) }];
     });
     return Object.fromEntries(entries);
   });
@@ -293,7 +293,7 @@ type Typed =
   | { type: "number"; raw: string }
   | { type: "boolean"; value: boolean }
   | { type: "null" }
-  | { type: "object"; value: unknown };
+  | { type: "object"; value: unknown; raw: string };
 
 // The type to write an edited cell with: the column's type in the file when
 // the text fits it, otherwise text.
@@ -312,7 +312,7 @@ function inferTyped(cell: CellValue, kinds: readonly ValueKind[] | undefined): T
   }
   if (kinds.includes("object") && /^[[{]/.test(cell)) {
     try {
-      return { type: "object", value: JSON.parse(cell) };
+      return { type: "object", value: JSON.parse(cell), raw: cell };
     } catch {
       // Not JSON: keep it as text.
     }
@@ -329,7 +329,8 @@ function typedJson(typed: Typed): string {
     case "null":
       return "null";
     case "object":
-      return JSON.stringify(typed.value);
+      // The text was validated in inferTyped. Stringifying the parsed value can round numbers.
+      return compactJson(typed.raw);
     default:
       return JSON.stringify(typed.value);
   }
@@ -458,7 +459,6 @@ export function serializeJsonTable(
     // Header-only sheets keep their column names as one empty object.
     return JSON.stringify([Object.fromEntries(headers.map((header) => [header, ""]))], null, 2);
   }
-  const indentNested = (json: string) => json.replace(/\n/g, "\n    ");
   const matched = source ? matchRecords(dataRows, headers, source) : [];
   const objects = dataRows.map((row, dataIndex) => {
     const recordIndex = matched[dataIndex];
@@ -477,11 +477,7 @@ export function serializeJsonTable(
       if (before && before.cell === cell && before.json !== undefined) {
         json = before.json;
       } else {
-        const typed = inferTyped(cell, kindsOf(source, header));
-        json =
-          typed.type === "object"
-            ? indentNested(JSON.stringify(typed.value, null, 2))
-            : typedJson(typed);
+        json = typedJson(inferTyped(cell, kindsOf(source, header)));
       }
       lines.push(`    ${JSON.stringify(header)}: ${json}`);
     });
