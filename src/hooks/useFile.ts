@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   detectDelimiter,
-  detectNewline,
   hasTrailingNewline,
   parseCsvStream,
   STREAM_PARSE_THRESHOLD,
@@ -837,7 +836,6 @@ async function loadBrowserFile(
         throw new LoadError("nul");
       }
       const delimiter = format === "tsv" ? "\t" : detectDelimiter(peek);
-      const newline = detectNewline(peek);
       const tail = await file.slice(Math.max(0, file.size - 2)).text();
       const info: CsvParseInfo = {};
       const rows = await parseCsvStream(rejectNulChunks(streamFileText(file)), delimiter, {
@@ -850,7 +848,7 @@ async function loadBrowserFile(
       const loaded = loadData(rows, {
         fileName: file.name,
         delimiter,
-        newline,
+        newline: info.newline ?? "LF",
         trailingNewline: hasTrailingNewline(tail),
         encoding: hasBom ? "utf-8-bom" : "utf-8",
         format,

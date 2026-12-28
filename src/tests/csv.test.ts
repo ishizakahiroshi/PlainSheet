@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type CsvParseInfo,
   detectDelimiter,
   detectNewline,
   parseCsv,
@@ -137,6 +138,26 @@ describe("serializeCsv", () => {
 });
 
 describe("delimiter and newline detection", () => {
+  it("ignores other delimiters inside a quoted formula", () => {
+    const text = '00123,"=IF(A1>0;""001"";"""")"';
+    expect(parseCsv(text, detectDelimiter(text))).toEqual([["00123", '=IF(A1>0;"001";"")']]);
+  });
+
+  it("samples complete records after leading blank lines", () => {
+    expect(detectDelimiter("\n\n\n\n\n00123;=A1")).toBe(";");
+    expect(detectDelimiter('"a\nb\nc\nd\ne\nf";00123')).toBe(";");
+  });
+
+  it("counts only record endings when CRLF is split across chunks", async () => {
+    async function* chunks() {
+      yield "id,note\r";
+      yield '\n00123,"a\nb\nc"';
+    }
+    const info: CsvParseInfo = {};
+    await parseCsvStream(chunks(), ",", { info });
+    expect(info.newline).toBe("CRLF");
+  });
+
   it("detects tabs", () => {
     expect(detectDelimiter("a\tb\n1\t2")).toBe("\t");
   });
